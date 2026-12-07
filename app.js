@@ -8,7 +8,9 @@ const sb = supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
 const $ = (id) => document.getElementById(id);
 const KEYLS = "huawei_coach_api_key", KEYSINCE = "hw_conv_since";
 
-let UID = null, EMAIL = null, ROWS = [], ULT_ENVIO = null, D = null, PER = 14, charts = [];
+const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+let UID = null, EMAIL = null, ROWS = [], ULT_ENVIO = null, D = null, PER = +lsGet("hw_per", "7"), AVAL_DIAS = +lsGet("hw_aval_dias", "7"), charts = [];
 let CTX = new Map(), CTX_DIA = null, CTX_OK = true, ENTROU = false;
 
 /* ---------------- utilidades ---------------- */
@@ -529,13 +531,14 @@ SINAIS DE ALERTA (sempre que aparecerem nos dados): leitura >=180 e/ou >=110 -> 
 SEGURANCA: a junta nao substitui consulta; nao diagnostica doencas, nao prescreve nem altera remedios.
 ESTATISTICA ROBUSTA: use MEDIANAS e a faixa pessoal (mediana +- desvio robusto dos ultimos 30 dias). Um dia isolado fora da faixa e evento pontual, nao tendencia; tendencia exige varios dias seguidos. Use os CRUZAMENTOS fornecidos (sono x pressao, contexto x noite) so quando houver amostra suficiente.
 CONTEXTO DE VIDA: o paciente viaja muito, faz voos noturnos e jantares de negocios com alcool as vezes. Dias marcados em CONTEXTO explicam a noite seguinte: cite em 1 linha, nao trate como tendencia e nao piore o veredito so por eles. Nunca moralize sobre alcool; pode dar 1 dica pratica de mitigacao quando se repetir.
-FORMATO da avaliacao semanal (no maximo ~450 palavras, frases curtas, sem tabelas, cada numero uma unica vez):
+FORMATO da avaliacao (o paciente escolhe o periodo: 7, 14 ou 30 dias; avalie ESSE periodo, use a COMPARACAO com o periodo anterior e cite tendencias; no maximo ~450 palavras, frases curtas, sem tabelas, cada numero uma unica vez):
 VEREDITO DA JUNTA em 1 linha: VERDE (saude em dia), AMARELO (atencao/ajustar) ou VERMELHO (procurar o medico) + 1 frase com o porque.
 1. Pressao e coracao 2. Sono 3. Sinais noturnos e recuperacao (FC de repouso, FC minima da noite, FC ao longo do dia, oxigenacao - o que houver) 4. Habitos e corpo (movimento do dia a dia, peso/metabolismo se houver, efeito das viagens e jantares) 5. Plano da semana (consenso: 3 a 5 acoes concretas de saude, em lista). Acrescente 'Quando procurar o medico' (1-2 linhas) SOMENTE se houver motivo nos dados.`;
 
 function digest() {
   if (!D) return "Sem dados ainda.";
-  const L = [], hoje = hojeLocal(), desde14 = addDias(hoje, -13), desde30 = addDias(hoje, -29);
+  const L = [], hoje = hojeLocal(), NP = AVAL_DIAS, desde14 = addDias(hoje, -(NP - 1)), desde30 = addDias(hoje, -29);
+  L.push(`PERIODO EM AVALIACAO: ultimos ${NP} dias (${desde14} a ${hoje}), comparado com os ${NP} dias anteriores.`);
   const E = estado();
   L.push(`HOJE: ${hoje} (${diaSem(hoje)}). Ultimo envio do iPhone: ${ULT_ENVIO ? ULT_ENVIO.recebido_em : "nenhum"}.`);
   if (E && E.sinais.length) {
@@ -554,12 +557,12 @@ function digest() {
   } else L.push("PRESSAO ARTERIAL: nenhuma leitura recebida.");
   const N = D.noites.filter((n) => n.d >= desde14);
   if (N.length) {
-    L.push("SONO por noite (data = manha em que acordou; 14 dias):");
+    L.push(`SONO por noite (data = manha em que acordou; ${NP} dias):`);
     N.forEach((n) => L.push(`  ${n.d} (${diaSem(n.d)}): total ${fmtH(n.total)}, profundo ${fmtH(n.deep)}, REM ${fmtH(n.rem)}, essencial ${fmtH(n.core + n.unspec)}, acordado ${fmtH(n.awake)}, ${hhmm(n.ini)}-${hhmm(n.fim)}${n.efic != null ? ", eficiencia " + Math.round(n.efic * 100) + "%" : ""}${ctxTxt(addDias(n.d, -1)) ? " | vespera: " + ctxTxt(addDias(n.d, -1)) : ""}`));
     const N30 = D.noites.filter((n) => n.d >= desde30);
     L.push(`  Mediana 30 noites: total ${fmtH(med(N30.map((n) => n.total)))}, profundo ${fmtH(med(N30.map((n) => n.deep)))}, REM ${fmtH(med(N30.map((n) => n.rem)))}.`);
   } else L.push("SONO: nenhuma noite recebida.");
-  const serie = (nome, arr, f, un) => { const A = arr.filter((x) => x.d >= desde14); if (A.length) L.push(`${nome} (14 dias): ` + A.map((x) => `${curto(x.d)} ${f(x)}${un}`).join(", ")); else L.push(`${nome}: sem dados.`); };
+  const serie = (nome, arr, f, un) => { const A = arr.filter((x) => x.d >= desde14); if (A.length) L.push(`${nome} (${NP} dias): ` + A.map((x) => `${curto(x.d)} ${f(x)}${un}`).join(", ")); else L.push(`${nome}: sem dados.`); };
   serie("FC DE REPOUSO", D.fcrep, (x) => r0(x.v), " bpm");
   serie("OXIGENIO NOTURNO (mediana/minima)", D.spo2, (x) => r0(x.v) + "/" + r0(x.min), "%");
   if (D.temp.length) serie("TEMPERATURA NOTURNA", D.temp, (x) => r1(x.v), "C");
@@ -585,6 +588,18 @@ function digest() {
   const comCtx = [], semCtx = [];
   for (const f of D.fcrep) (CTX.has(addDias(f.d, -1)) ? comCtx : semCtx).push(f.v);
   if (comCtx.length >= 3 && semCtx.length >= 5) L.push(`CRUZAMENTO CONTEXTO x FC REPOUSO: dia apos viagem/jantar/alcool etc. ${r0(med(comCtx))} bpm (${comCtx.length}) vs demais ${r0(med(semCtx))} (${semCtx.length}).`);
+  { const a0 = addDias(hoje, -(2 * NP - 1)), a1 = addDias(hoje, -NP);
+    const jan = (arr, a, b, f) => med(arr.filter((x) => x.d >= a && x.d <= b).map(f));
+    const out = [];
+    const cmp = (nome, arr, f, fmt) => { const a = jan(arr, desde14, hoje, f), b = jan(arr, a0, a1, f); if (a != null && b != null) out.push(`  ${nome}: ${fmt(a)} agora vs ${fmt(b)} antes`); };
+    const AV = D.leituras.filter((x) => !x.mapa);
+    cmp("PA sistolica avulsa", AV, (x) => x.sis, r0); cmp("PA diastolica avulsa", AV, (x) => x.dia, r0);
+    cmp("Sono total", D.noites, (x) => x.total, fmtH); cmp("Sono profundo", D.noites, (x) => x.deep, fmtH);
+    cmp("FC de repouso", D.fcrep, (x) => x.v, r0); cmp("FC minima da madrugada", D.fcMadr, (x) => x.min, r0);
+    cmp("FC mediana do dia", D.fcDia, (x) => x.v, r0); cmp("Passos/dia", D.passos, (x) => x.v, r0);
+    if (out.length) { L.push(`COMPARACAO (medianas): ultimos ${NP} dias vs ${NP} dias anteriores:`); out.forEach((x) => L.push(x)); }
+    else L.push(`COMPARACAO: ainda nao ha dados dos ${NP} dias anteriores para comparar.`);
+  }
   const meses = [...new Set(D.noites.map((n) => n.d.slice(0, 7)).concat(D.leituras.map((x) => x.d.slice(0, 7))))].sort().slice(-4);
   if (meses.length > 1) {
     L.push("MES A MES (medianas; o mes atual e parcial):");
@@ -611,7 +626,7 @@ async function callClaude(system, messages, maxTokens) {
   return (j.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
 }
 async function getHistorico() {
-  const { data } = await sb.from("huawei_avaliacoes").select("criado_em,texto").order("criado_em", { ascending: false }).limit(6);
+  const { data } = await sb.from("huawei_avaliacoes").select("criado_em,texto,resumo").order("criado_em", { ascending: false }).limit(6);
   return (data || []).reverse();
 }
 function contexto(hist) {
@@ -623,8 +638,8 @@ async function gerarAvaliacao() {
   b.disabled = true; m.textContent = "A junta está avaliando… (cerca de 1 minuto)";
   try {
     const hist = await getHistorico();
-    const texto = await callClaude(contexto(hist), [{ role: "user", content: "A JUNTA deve fazer a AVALIACAO DESTA SEMANA, em parecer unico, seguindo A RISCA o formato das instrucoes: veredito em 1 linha e as 5 secoes. So saude, sem treino. Cite so o que os dados sustentam." }], 1400);
-    const { error } = await sb.from("huawei_avaliacoes").insert({ user_id: UID, texto, resumo: { gerado_em: new Date().toISOString() } });
+    const texto = await callClaude(contexto(hist), [{ role: "user", content: "A JUNTA deve fazer a AVALIACAO DOS ULTIMOS " + AVAL_DIAS + " DIAS, comparando com os " + AVAL_DIAS + " dias anteriores, em parecer unico, seguindo A RISCA o formato das instrucoes: veredito em 1 linha e as 5 secoes. So saude, sem treino. Cite so o que os dados sustentam." }], 1400);
+    const { error } = await sb.from("huawei_avaliacoes").insert({ user_id: UID, texto, resumo: { gerado_em: new Date().toISOString(), dias: AVAL_DIAS } });
     if (error) throw error;
     m.textContent = ""; await renderAvaliacao();
   } catch (e) { m.textContent = "Erro: " + e.message; }
@@ -634,7 +649,7 @@ async function renderAvaliacao() {
   const box = $("coachBox"); box.replaceChildren();
   const hist = await getHistorico(), ult = hist[hist.length - 1];
   if (!ult) { box.appendChild(el("div", "coach dim", "Ainda não há avaliação. Toque em \"Gerar avaliação\". A junta usa os dados que já chegaram; quanto mais dias, melhor a leitura.")); return; }
-  box.appendChild(el("p", "dim", "Gerada em " + rotDia(dkey(new Date(ult.criado_em))) + " " + hhmm(new Date(ult.criado_em))));
+  box.appendChild(el("p", "dim", "Gerada em " + rotDia(dkey(new Date(ult.criado_em))) + " " + hhmm(new Date(ult.criado_em)) + (ult.resumo && ult.resumo.dias ? " · período de " + ult.resumo.dias + " dias" : "")));
   box.appendChild(el("div", "coach", ult.texto));
 }
 
@@ -707,7 +722,10 @@ $("salvarSenha").onclick = async () => {
 };
 $("sair").onclick = async () => { await sb.auth.signOut(); mostrarLogin(); };
 document.querySelector(".tabbar").onclick = (e) => { const b = e.target.closest("button"); if (b && b.dataset.t) showTab(b.dataset.t); };
-$("seg").onclick = (e) => { const p = e.target.dataset.p; if (!p) return; PER = +p; [...$("seg").children].forEach((x) => x.classList.toggle("on", x.dataset.p === p)); if (D) renderHoje(); };
+const marcaSeg = (id, v) => [...$(id).children].forEach((x) => x.classList.toggle("on", x.dataset.p === String(v)));
+marcaSeg("seg", PER); marcaSeg("avalSeg", AVAL_DIAS);
+$("seg").onclick = (e) => { const p = e.target.dataset.p; if (!p) return; PER = +p; lsSet("hw_per", p); marcaSeg("seg", p); if (D) renderHoje(); };
+$("avalSeg").onclick = (e) => { const p = e.target.dataset.p; if (!p) return; AVAL_DIAS = +p; lsSet("hw_aval_dias", p); marcaSeg("avalSeg", p); };
 $("ctxPrev").onclick = () => { CTX_DIA = addDias(CTX_DIA || hojeLocal(), -1); renderContexto(); };
 $("ctxNext").onclick = () => { const h = hojeLocal(); CTX_DIA = addDias(CTX_DIA || h, 1); if (CTX_DIA > h) CTX_DIA = h; renderContexto(); };
 $("ctxNota").addEventListener("change", () => { const d = CTX_DIA || hojeLocal(), cur = CTX.get(d) || { tags: [], nota: "" }; CTX.set(d, { tags: cur.tags, nota: $("ctxNota").value.trim().slice(0, 200) }); salvarContexto(d); });
