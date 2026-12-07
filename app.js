@@ -83,19 +83,72 @@ function serieDia(arr, modo, norm, filtro) {
     v: modo && modo.f === "sum" ? vs.reduce((a, b) => a + b, 0) : modo && modo.f === "last" ? vs[vs.length - 1] : med(vs)
   })).sort((a, b) => (a.d < b.d ? -1 : 1));
 }
+/* ---------------- sono em detalhe (a partir das fases gravadas pelo D2) ---------------- */
+function detalharNoite(n, fcPts) {
+  const S = (n.segs || []).slice().sort((x, y) => x.a - y.a), sl = S.filter((x) => x.st !== "awake" && x.st !== "inbed");
+  if (!sl.length) return;
+  const t0 = sl[0].a, t1 = sl.reduce((m, x) => Math.max(m, x.b), sl[0].b), durMin = (t1 - t0) / 6e4;
+  let desp = 0, waso = 0;
+  const aw = S.filter((x) => x.st === "awake" && x.a >= t0 && x.b <= t1);
+  if (aw.length) aw.forEach((x) => { desp++; waso += (x.b - x.a) / 6e4; });
+  else { let fa = sl[0].b; for (const x of sl.slice(1)) { const g = (x.a - fa) / 6e4; if (g >= 3) { desp++; waso += g; } fa = Math.max(fa, x.b); } }
+  const fRem = sl.find((x) => x.st === "rem"), fDeep = sl.find((x) => x.st === "deep"), meio = t0 + (t1 - t0) / 2;
+  let deep1 = 0, deepT = 0, rem2 = 0, remT = 0, ciclos = 0, ultRem = null;
+  for (const x of sl) {
+    if (x.st === "deep") { deepT += x.b - x.a; deep1 += Math.max(0, Math.min(x.b, meio) - x.a); }
+    if (x.st === "rem") { remT += x.b - x.a; rem2 += Math.max(0, x.b - Math.max(x.a, meio)); if (ultRem == null || (x.a - ultRem) / 6e4 >= 20) ciclos++; ultRem = x.b; }
+  }
+  n.det = { t0, t1, desp, waso, latRem: fRem ? (fRem.a - t0) / 6e4 : null, latDeep: fDeep ? (fDeep.a - t0) / 6e4 : null,
+    deep1: deepT ? deep1 / deepT : null, rem2: remT ? rem2 / remT : null, ciclos, transH: durMin > 0 ? (sl.length - 1) / (durMin / 60) : null,
+    meio: new Date(meio) };
+  // frequencia cardiaca durante o sono e queda em relacao ao dia anterior
+  const fs = fcPts.filter((x) => x.t >= t0 && x.t <= t1);
+  if (fs.length >= 5) {
+    const mn = fs.reduce((m, x) => (x.v < m.v ? x : m), fs[0]);
+    n.det.fcSono = med(fs.map((x) => x.v)); n.det.fcMin = mn.v; n.det.fcMinPos = (mn.t - t0) / (t1 - t0); n.det.fcMinT = new Date(mn.t);
+    const dAnt = new Date(t0); dAnt.setHours(9, 0, 0, 0); if (dAnt.getTime() > t0) dAnt.setDate(dAnt.getDate() - 1);
+    const fimAnt = dAnt.getTime() + 12 * 36e5, fd = fcPts.filter((x) => x.t >= dAnt.getTime() && x.t <= fimAnt);
+    if (fd.length >= 10) { n.det.fcDiaAnt = med(fd.map((x) => x.v)); n.det.fcQueda = (100 * (n.det.fcDiaAnt - n.det.fcSono)) / n.det.fcDiaAnt; }
+  }
+}
+// minutos desde o meio-dia (evita o problema da meia-noite)
+const minMeioDia = (t) => (((t.getHours() * 60 + t.getMinutes()) - 720) + 1440) % 1440;
+const relogio = (m) => { m = Math.round((m + 720) % 1440); return pad(Math.floor(m / 60)) + ":" + pad(m % 60); };
+function dp(a) { if (a.length < 3) return null; const m = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / (a.length - 1)); }
+function resumoSono(N, cochilos, desde) {
+  if (!N.length) return null;
+  const deit = N.map((n) => minMeioDia(n.det ? new Date(n.det.t0) : n.ini)), acord = N.map((n) => minMeioDia(n.det ? new Date(n.det.t1) : n.fim));
+  const pm = N.map((n, i) => (deit[i] + acord[i]) / 2);
+  const livre = [], util = []; N.forEach((n, i) => (["sáb", "dom"].includes(diaSem(n.d)) ? livre : util).push(pm[i]));
+  const C = cochilos.filter((x) => x.d >= desde);
+  return { n: N.length, deitar: med(deit), acordar: med(acord), dpDeitar: dp(deit), dpAcordar: dp(acord), meio: med(pm),
+    jetlag: livre.length && util.length ? (med(livre) - med(util)) / 60 : null,
+    noites7: N.filter((n) => n.total >= 7).length, debito: N.reduce((a, n) => a + Math.max(0, 7 - n.total), 0),
+    pDeep: med(N.map((n) => n.deep / n.total)), pRem: med(N.map((n) => n.rem / n.total)),
+    desp: med(N.filter((n) => n.det).map((n) => n.det.desp)), waso: med(N.filter((n) => n.det).map((n) => n.det.waso)),
+    latRem: med(N.filter((n) => n.det && n.det.latRem != null).map((n) => n.det.latRem)),
+    fcMin: med(N.filter((n) => n.det && n.det.fcMin != null).map((n) => n.det.fcMin)),
+    fcQueda: med(N.filter((n) => n.det && n.det.fcQueda != null).map((n) => n.det.fcQueda)),
+    cochilos: C.length, cochiloMed: med(C.map((x) => x.h)) };
+}
+
 const noiteDe = (t) => dkey(new Date(t.getTime() + 6 * 36e5)); // sono que comeca as 23h do dia 6 conta como noite do dia 7
 
 function derivar(rows) {
   const by = {}; rows.forEach((r) => (by[r.tipo] = by[r.tipo] || []).push(r));
   // sono
-  const N = new Map();
+  const N = new Map(), cochilosIv = new Map();
   for (const r of by.sono || []) {
     if (!r.fim) continue; const a = new Date(r.inicio), b = new Date(r.fim), h = (b - a) / 36e5;
     if (!(h > 0 && h < 16)) continue;
-    const hr = a.getHours(); if (hr >= 10 && hr < 18) continue; // cochilo de dia fica de fora
-    const k = noiteDe(a), st = estagio(r.valor);
-    if (!N.has(k)) N.set(k, { d: k, core: 0, deep: 0, rem: 0, awake: 0, unspec: 0, inbed: 0, iv: [], ini: a, fim: b });
-    const n = N.get(k); n[st] += h; if (st !== "awake" && st !== "inbed") n.iv.push([a.getTime(), b.getTime()]);
+    const hr = a.getHours(), st = estagio(r.valor);
+    if (hr >= 10 && hr < 18) { // cochilo de dia: fora da noite, mas contado a parte
+      if (st !== "awake" && st !== "inbed") { const kd = dkey(a); if (!cochilosIv.has(kd)) cochilosIv.set(kd, []); cochilosIv.get(kd).push([a.getTime(), b.getTime()]); }
+      continue;
+    }
+    const k = noiteDe(a);
+    if (!N.has(k)) N.set(k, { d: k, core: 0, deep: 0, rem: 0, awake: 0, unspec: 0, inbed: 0, iv: [], segs: [], ini: a, fim: b });
+    const n = N.get(k); n[st] += h; n.segs.push({ a: a.getTime(), b: b.getTime(), st }); if (st !== "awake" && st !== "inbed") n.iv.push([a.getTime(), b.getTime()]);
     if (a < n.ini) n.ini = a; if (b > n.fim) n.fim = b;
   }
   const noites = [...N.values()].map((n) => {
@@ -103,8 +156,11 @@ function derivar(rows) {
     const total = n.iv.length ? uni : n.inbed;
     const janela = (n.fim - n.ini) / 36e5;
     return { d: n.d, total, deep: n.deep * esc, rem: n.rem * esc, core: n.core * esc, unspec: n.unspec * esc, awake: n.awake,
-      ini: n.ini, fim: n.fim, efic: janela > 0 ? Math.min(1, total / janela) : null, aprox: !n.iv.length };
+      ini: n.ini, fim: n.fim, efic: janela > 0 ? Math.min(1, total / janela) : null, aprox: !n.iv.length, segs: n.segs };
   }).filter((n) => n.total > 0.5).sort((a, b) => (a.d < b.d ? -1 : 1));
+  const cochilos = [...cochilosIv].map(([d, iv]) => ({ d, h: uniaoHoras(iv) })).filter((x) => x.h >= 0.15).sort((a, b) => (a.d < b.d ? -1 : 1));
+  const fcPts = (by.fc || []).map((r) => ({ t: new Date(r.inicio).getTime(), v: num(r) })).filter((x) => x.v != null).sort((a, b) => a.t - b.t);
+  noites.forEach((n) => detalharNoite(n, fcPts));
 
   // pressao: junta sistolica e diastolica pelo horario da leitura
   const dia = new Map((by.pressao_dia || []).map((r) => [new Date(r.inicio).getTime(), num(r)]));
@@ -138,7 +194,7 @@ function derivar(rows) {
   const glicemia = (by.glicemia || []).map((r) => { let v = num(r); if (v != null && v < 35) v = v * 18; return { t: new Date(r.inicio), d: dkey(new Date(r.inicio)), v }; })
     .filter((x) => x.v != null).sort((a, b) => a.t - b.t);
 
-  return { noites, leituras, mapas, spo2, fcrep, temp, vo2, passos, energia, escadas, fcDia, fcMadr, hrv, resp, peso, gordura, glicemia, agua, tipos: Object.keys(by) };
+  return { noites, cochilos, leituras, mapas, spo2, fcrep, temp, vo2, passos, energia, escadas, fcDia, fcMadr, hrv, resp, peso, gordura, glicemia, agua, tipos: Object.keys(by) };
 }
 
 /* ---------------- MAPA: sequencias automaticas de leituras do D2 ----------------
@@ -373,11 +429,67 @@ function renderSono() {
   const mt = med(N.map((n) => n.total)), md = med(N.map((n) => n.deep)), mr = med(N.map((n) => n.rem));
   box.appendChild(el("p", "dim", "Mediana em " + PER + " dias: " + fmtH(mt) + " por noite · profundo " + fmtH(md) + " · REM " + fmtH(mr) + " · " + N.length + " noites registradas."));
   const cx = ctxTxt(addDias(u.d, -1)); if (cx) box.appendChild(el("p", "dim", "Véspera: " + cx));
+  try { renderSonoDetalhe(box, u, N); } catch (e) { console.error("sono detalhe:", e); }
   if (N.length) chart($("cSono"), { type: "bar", data: { labels: N.map((n) => curto(n.d)), datasets: [
     { label: "Profundo", data: N.map((n) => r1(n.deep)), backgroundColor: PURPLE, stack: "s", borderRadius: 3 },
     { label: "Essencial", data: N.map((n) => r1(n.core + n.unspec)), backgroundColor: ACC, stack: "s", borderRadius: 3 },
     { label: "REM", data: N.map((n) => r1(n.rem)), backgroundColor: BLUE, stack: "s", borderRadius: 3 }] },
     options: { plugins: leg, scales: { x: { ...noX, stacked: true }, y: { ...softY, stacked: true, beginAtZero: true } } } });
+}
+
+function renderSonoDetalhe(box, u, N) {
+  const row = (n, v, tag, cls, ref) => { const r = el("div", "sig"); r.append(el("div", "sig-n", n), el("div", "sig-v", v), el("span", tag ? "tag " + (cls || "none") : null, tag || ""), el("div", "sig-r", ref || "")); return r; };
+  const sec = (t) => { const d = el("div", "kpi-l", t); d.style.marginTop = "18px"; return d; };
+  const pc = (x) => Math.round(100 * x) + "%";
+  if (u.det) {
+    const d = u.det; box.appendChild(sec("Última noite em detalhe"));
+    const w = el("div");
+    const pD = u.deep / u.total, pR = u.rem / u.total;
+    w.append(
+      row("Fase profunda", pc(pD), pD < 0.13 ? "baixa" : pD > 0.25 ? "alta" : "normal", pD < 0.13 ? "warn" : "ok", fmtH(u.deep) + " · referência 13–23% · " + (d.deep1 != null ? pc(d.deep1) + " na 1ª metade (o normal é concentrar no início)" : "")),
+      row("REM", pc(pR), pR < 0.18 ? "baixo" : pR > 0.28 ? "alto" : "normal", pR < 0.18 ? "warn" : "ok", fmtH(u.rem) + " · referência 20–25% · " + (d.rem2 != null ? pc(d.rem2) + " na 2ª metade" : "")),
+      row("Despertares", String(d.desp), d.waso > 40 ? "fragmentado" : "ok", d.waso > 40 ? "warn" : "ok", Math.round(d.waso) + " min acordado depois de adormecer · ideal < 30–40 min"),
+      row("Primeiro REM", d.latRem != null ? Math.round(d.latRem) + " min" : "–", d.latRem == null ? "" : d.latRem < 50 ? "precoce" : d.latRem > 150 ? "tardio" : "normal", d.latRem == null ? "none" : d.latRem < 50 || d.latRem > 150 ? "warn" : "ok", "depois de adormecer · referência 60–120 min (álcool atrasa; privação de sono adianta)"),
+      row("Ciclos de sono", String(d.ciclos), d.ciclos >= 4 ? "ok" : "poucos", d.ciclos >= 4 ? "ok" : "warn", "estimados pelos blocos de REM · o normal são 4–6 por noite · " + (d.transH != null ? f1(d.transH) + " trocas de fase/hora" : ""))
+    );
+    if (d.fcMin != null) w.append(row("FC durante o sono", r0(d.fcSono) + " bpm", d.fcMinPos > 0.66 ? "mínima tardia" : "ok", d.fcMinPos > 0.66 ? "warn" : "ok",
+      "mínima " + r0(d.fcMin) + " às " + hhmm(d.fcMinT) + (d.fcQueda != null ? " · queda de " + Math.round(d.fcQueda) + "% em relação ao dia" : "") + " · a mínima costuma vir na 1ª metade; tardia sugere álcool, refeição tarde ou estresse"));
+    box.appendChild(w);
+    // hipnograma
+    const segs = (u.segs || []).slice().sort((a, b) => a.a - b.a), niv = { awake: 4, rem: 3, core: 2, unspec: 2, deep: 1 };
+    if (segs.length > 2 && window.Chart) {
+      const pts = []; segs.forEach((x) => { if (niv[x.st] == null) return; pts.push({ x: (x.a - d.t0) / 36e5, y: niv[x.st] }, { x: (x.b - d.t0) / 36e5, y: niv[x.st] }); });
+      const cb = el("div", "chartbox"); cb.style.marginTop = "12px"; cb.style.height = "150px"; const cv = document.createElement("canvas"); cv.setAttribute("aria-label", "Hipnograma da última noite"); cb.appendChild(cv); box.appendChild(cb);
+      const ini = new Date(d.t0), rot = (h) => hhmm(new Date(ini.getTime() + h * 36e5));
+      chart(cv, { type: "line", data: { datasets: [{ data: pts, borderColor: ACC, backgroundColor: ACC, borderWidth: 2, pointRadius: 0, stepped: false, tension: 0 }] },
+        options: { parsing: true, plugins: { legend: { display: false }, tooltip: { callbacks: { title: (i) => rot(i[0].parsed.x), label: (i) => ["", "Profundo", "Essencial", "REM", "Acordado"][i.parsed.y] } } },
+          scales: { x: { type: "linear", min: 0, max: (d.t1 - d.t0) / 36e5, grid: { display: false }, border: { display: false }, ticks: { maxTicksLimit: 6, callback: (v) => rot(v) } },
+            y: { min: 0.5, max: 4.5, afterBuildTicks: (ax) => { ax.ticks = [1, 2, 3, 4].map((v) => ({ value: v })); }, grid: { color: "rgba(255,255,255,.05)" }, border: { display: false }, ticks: { autoSkip: false, callback: (v) => ["", "Profundo", "Essencial", "REM", "Acordado"][v] || "" } } } } });
+    }
+  }
+  const R = resumoSono(N, D.cochilos, addDias(hojeLocal(), -PER + 1));
+  if (!R || R.n < 3) return;
+  box.appendChild(sec("Rotina de sono em " + PER + " dias"));
+  const w2 = el("div");
+  const reg = Math.max(R.dpDeitar || 0, R.dpAcordar || 0);
+  w2.append(
+    row("Horários", relogio(R.deitar) + "–" + relogio(R.acordar), reg > 60 ? "irregular" : reg > 30 ? "variável" : "regular", reg > 60 ? "warn" : reg > 30 ? "warn" : "ok",
+      "medianas de dormir e acordar · variação ±" + Math.round(R.dpDeitar || 0) + " min ao dormir e ±" + Math.round(R.dpAcordar || 0) + " min ao acordar · ideal < 30 min"),
+    row("Noites com 7 h ou mais", R.noites7 + " de " + R.n, R.noites7 / R.n >= 0.7 ? "ok" : "pouco sono", R.noites7 / R.n >= 0.7 ? "ok" : "warn", "déficit acumulado de " + fmtH(R.debito) + " abaixo de 7 h no período · adultos: 7–9 h")
+  );
+  if (R.jetlag != null) w2.append(row("Jet lag social", (R.jetlag >= 0 ? "+" : "") + f1(R.jetlag) + " h", Math.abs(R.jetlag) > 1 ? "alto" : "ok", Math.abs(R.jetlag) > 1 ? "warn" : "ok", "diferença do meio do sono entre fim de semana e dias úteis · ideal < 1 h"));
+  if (R.fcMin != null) w2.append(row("FC mínima no sono", r0(R.fcMin) + " bpm", R.fcQueda != null && R.fcQueda < 10 ? "queda pequena" : "ok", R.fcQueda != null && R.fcQueda < 10 ? "warn" : "ok", "mediana das noites" + (R.fcQueda != null ? " · a FC cai " + Math.round(R.fcQueda) + "% do dia para o sono (esperado ≥ 10%)" : "")));
+  w2.append(row("Cochilos", String(R.cochilos), R.cochilos ? "" : "", "none", R.cochilos ? "duração mediana " + fmtH(R.cochiloMed) + " · até 20–30 min no início da tarde não atrapalha a noite" : "nenhum registrado no período"));
+  box.appendChild(w2);
+  // horarios de dormir/acordar
+  if (window.Chart && N.length >= 3) {
+    const cb = el("div", "chartbox"); cb.style.marginTop = "12px"; const cv = document.createElement("canvas"); cv.setAttribute("aria-label", "Horário de dormir e acordar por noite"); cb.appendChild(cv); box.appendChild(cb);
+    const h18 = (t) => ((t.getHours() + t.getMinutes() / 60) - 18 + 24) % 24;
+    chart(cv, { type: "bar", data: { labels: N.map((n) => curto(n.d)), datasets: [{ label: "Dormindo", data: N.map((n) => [h18(new Date(n.det ? n.det.t0 : n.ini)), h18(new Date(n.det ? n.det.t1 : n.fim))]), backgroundColor: "rgba(167,139,250,.55)", borderRadius: 4, borderSkipped: false }] },
+      options: { plugins: { legend: { display: false }, tooltip: { callbacks: { label: (i) => { const [a, b] = i.raw; const f = (h) => pad(Math.floor((h + 18) % 24)) + ":" + pad(Math.round(((h + 18) % 1) * 60) % 60); return f(a) + " – " + f(b); } } } },
+        scales: { x: noX, y: { ...softY, reverse: true, min: Math.max(0, Math.floor(Math.min(...N.map((n) => h18(new Date(n.det ? n.det.t0 : n.ini))))) - 1), max: Math.min(24, Math.ceil(Math.max(...N.map((n) => h18(new Date(n.det ? n.det.t1 : n.fim))))) + 1),
+          ticks: { stepSize: 2, callback: (v) => pad((v + 18) % 24) + "h" } } } } });
+  }
 }
 
 function renderSinais() {
@@ -526,6 +638,7 @@ A junta DELIBERA e escreve UM parecer unico e coeso. Cada secao e conduzida pela
 Jeito: portugues do Brasil, caloroso, direto, especifico e acionavel; honesto; usa so os DADOS fornecidos; da continuidade aos pareceres anteriores sem repeti-los; se faltar dado essencial, diga em 1 linha o que incluir no atalho.
 PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana (medidas avulsas, fora da MAPA), tendencia, horario das leituras (manha x noite) e leituras isoladas muito altas.
 MAPA (o D2 faz monitorizacao de 24 h; o app detecta as sessoes): use MEDIAS. Valores anormais: 24 h >=130 e/ou >=80; vigilia >=135 e/ou >=85; sono >=120 e/ou >=70. Descenso noturno da sistolica: 10-20% normal; <10% atenuado (non-dipper); <0 ascensao noturna (maior risco cardiovascular, pede conversa com o medico); >20% acentuado. Combine com o sono da mesma noite (noite ruim, voo ou alcool atenuam o descenso) e diga se a sessao tem leituras suficientes. Hipertensao noturna isolada (sono alto com vigilia normal) merece mencao propria. MAPA de relogio de pulso nao substitui a MAPA de braco solicitada pelo medico.
+SONO (especialista do sono; fases de relogio de pulso sao estimativas, avalie tendencias, nao uma noite): adulto 7-9 h; eficiencia >=85%; acordado apos adormecer (WASO) ate ~30-40 min; profundo ~13-23% concentrado na 1a metade; REM ~20-25% concentrado na 2a metade; 1o REM ~60-120 min apos adormecer (alcool atrasa e suprime REM inicial e fragmenta a 2a metade; privacao de sono adianta o REM); 4-6 ciclos por noite; regularidade: variacao de horario < 30 min e jet lag social < 1 h; FC deve cair >=10% do dia para o sono e atingir a minima na 1a metade - minima tardia ou FC de sono alta sugerem alcool, refeicao tarde, estresse, doenca ou voo. Cochilo ate 20-30 min no inicio da tarde e ok. Na secao Sono, comente duracao, regularidade, arquitetura (fases e sua distribuicao), fragmentacao e FC noturna, ligando com contexto (viagem, voo, jantar, alcool) e com a pressao noturna da MAPA quando houver. Ronco e apneia nao sao medidos diretamente: so levante suspeita se houver SpO2 baixa repetida, fragmentacao alta persistente ou PA noturna alta.
 FREQUENCIA CARDIACA: FC de repouso subindo varios dias seguidos e variabilidade da FC caindo sugerem estresse, sono ruim, alcool, doenca incipiente ou viagem; FC minima noturna alta tambem. FC de repouso persistente >100 ou <40 sem explicacao -> medico.
 SINAIS DE ALERTA (sempre que aparecerem nos dados): leitura >=180 e/ou >=110 -> repetir em repouso; com dor no peito, falta de ar, fraqueza ou dormencia, alteracao da fala ou visao, ou dor de cabeca forte -> atendimento imediato. Oxigenio noturno com minimas repetidamente abaixo de 90%, ou respiracao noturna fora do habitual junto com sono fragmentado -> conversar com o medico sobre avaliacao de apneia do sono.
 SEGURANCA: a junta nao substitui consulta; nao diagnostica doencas, nao prescreve nem altera remedios.
@@ -559,6 +672,10 @@ function digest() {
   if (N.length) {
     L.push(`SONO por noite (data = manha em que acordou; ${NP} dias):`);
     N.forEach((n) => L.push(`  ${n.d} (${diaSem(n.d)}): total ${fmtH(n.total)}, profundo ${fmtH(n.deep)}, REM ${fmtH(n.rem)}, essencial ${fmtH(n.core + n.unspec)}, acordado ${fmtH(n.awake)}, ${hhmm(n.ini)}-${hhmm(n.fim)}${n.efic != null ? ", eficiencia " + Math.round(n.efic * 100) + "%" : ""}${ctxTxt(addDias(n.d, -1)) ? " | vespera: " + ctxTxt(addDias(n.d, -1)) : ""}`));
+    L.push("  Detalhe por noite (fases do relogio sao estimativas):");
+    N.forEach((n) => { const d = n.det; if (!d) return; L.push(`  ${n.d}: dormiu ${hhmm(new Date(d.t0))} acordou ${hhmm(new Date(d.t1))}; profundo ${Math.round(100 * n.deep / n.total)}% (${d.deep1 != null ? Math.round(100 * d.deep1) + "% na 1a metade" : "-"}), REM ${Math.round(100 * n.rem / n.total)}%; 1o REM ${d.latRem != null ? Math.round(d.latRem) + "min" : "-"}; despertares ${d.desp} (${Math.round(d.waso)}min acordado); ciclos ${d.ciclos}${d.fcMin != null ? `; FC sono ${r0(d.fcSono)} min ${r0(d.fcMin)} as ${hhmm(d.fcMinT)} (${Math.round(100 * d.fcMinPos)}% da noite)` : ""}${d.fcQueda != null ? `, queda ${Math.round(d.fcQueda)}% vs dia` : ""}`); });
+    const RS = resumoSono(N, D.cochilos, desde14);
+    if (RS && RS.n >= 3) L.push(`  ROTINA (${NP} dias): dorme ${relogio(RS.deitar)} (dp ${Math.round(RS.dpDeitar || 0)}min), acorda ${relogio(RS.acordar)} (dp ${Math.round(RS.dpAcordar || 0)}min); meio do sono ${relogio(RS.meio)}; jet lag social ${RS.jetlag != null ? r1(RS.jetlag) + "h" : "-"}; noites >=7h: ${RS.noites7}/${RS.n}; deficit acumulado ${fmtH(RS.debito)}; profundo ${Math.round(100 * RS.pDeep)}%, REM ${Math.round(100 * RS.pRem)}% (medianas); despertares ${RS.desp ?? "-"} (WASO ${r0(RS.waso) ?? "-"}min); 1o REM ${r0(RS.latRem) ?? "-"}min; FC minima no sono ${r0(RS.fcMin) ?? "-"}; queda FC dia->sono ${RS.fcQueda != null ? Math.round(RS.fcQueda) + "%" : "-"}; cochilos ${RS.cochilos}${RS.cochilos ? " (mediana " + fmtH(RS.cochiloMed) + ")" : ""}.`);
     const N30 = D.noites.filter((n) => n.d >= desde30);
     L.push(`  Mediana 30 noites: total ${fmtH(med(N30.map((n) => n.total)))}, profundo ${fmtH(med(N30.map((n) => n.deep)))}, REM ${fmtH(med(N30.map((n) => n.rem)))}.`);
   } else L.push("SONO: nenhuma noite recebida.");
