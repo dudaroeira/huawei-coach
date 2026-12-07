@@ -1,4 +1,4 @@
-/* Huawei Coach - saude em primeiro lugar, com avaliacao de treino.
+/* Huawei Coach - app de saude (sem treino): pressao, sono, coracao, sinais noturnos, corpo e habitos.
    Dados: tabelas huawei_* no Supabase (enviadas pelo atalho do iPhone). Login com e-mail e senha.
    Chave da IA: so neste aparelho. */
 const CFG = window.CFG;
@@ -122,14 +122,21 @@ function derivar(rows) {
   const vo2 = serieDia(by.vo2, { f: "last" });
   const passos = serieDia(by.passos, { f: "sum" });
   const energia = serieDia(by.energia, { f: "sum" });
-  const treinos = (by.exercicios || []).map((r) => {
-    const a = new Date(r.inicio), b = r.fim ? new Date(r.fim) : null, txt = String(r.valor || "");
-    const kc = txt.replace(",", ".").match(/(\d+(?:\.\d+)?)\s*kcal/i), km = txt.replace(",", ".").match(/(\d+(?:\.\d+)?)\s*km/i);
-    const tipo = txt.split(/\s*[·;|]\s*|\s+-\s+/)[0].trim() || "Exercício";
-    return { d: dkey(a), ini: a, min: b ? Math.max(0, (b - a) / 6e4) : null, tipo, kcal: kc ? Number(kc[1]) : null, km: km ? Number(km[1]) : null };
-  }).filter((x) => x.min == null || x.min < 600).sort((a, b) => a.ini - b.ini);
+  const escadas = serieDia(by.escadas, { f: "sum" });
+  const agua = serieDia(by.agua, { f: "sum" }, (v) => (v < 20 ? v * 1000 : v)); // ml (litros viram ml)
+  // FC continua: perfil do dia (mediana/min/max) e FC da madrugada (0h-6h, conta para a noite)
+  const fcDia = serieDia(by.fc);
+  const fcMadr = serieDia(by.fc, { chave: noiteDe }, null, (t) => t.getHours() < 6);
+  // variabilidade da FC e respiracao: preferir medidas noturnas; se nao houver, usar todas
+  const noturnaOuTudo = (arr) => { const n = serieDia(arr, { chave: noiteDe }, null, noturno); return n.length ? n : serieDia(arr); };
+  const hrv = noturnaOuTudo(by.hrv);
+  const resp = noturnaOuTudo(by.freq_resp);
+  const peso = serieDia(by.peso, { f: "last" });
+  const gordura = serieDia(by.gordura, { f: "last" }, (v) => (v <= 1 ? v * 100 : v));
+  const glicemia = (by.glicemia || []).map((r) => { let v = num(r); if (v != null && v < 35) v = v * 18; return { t: new Date(r.inicio), d: dkey(new Date(r.inicio)), v }; })
+    .filter((x) => x.v != null).sort((a, b) => a.t - b.t);
 
-  return { noites, leituras, spo2, fcrep, temp, vo2, passos, energia, treinos, tipos: Object.keys(by) };
+  return { noites, leituras, spo2, fcrep, temp, vo2, passos, energia, escadas, fcDia, fcMadr, hrv, resp, peso, gordura, glicemia, agua, tipos: Object.keys(by) };
 }
 
 /* ---------------- pressao: Diretriz Brasileira de Hipertensao 2025 ---------------- */
@@ -175,6 +182,13 @@ function estado() {
     if (s) { if (spK.min < 90) { s.st = "warn"; s.txt = "mínima abaixo de 90%"; }
       sinais.push({ ...s, k: "spo2", n: "Oxigênio noturno", v: r0(s.v) + "%", fx: (s.fx ? r0(s.fx.lo) + "–" + r0(s.fx.hi) + "% · " : "") + "mín " + r0(spK.min) + "%" }); }
   }
+  const hK = D.hrv.find((x) => x.d === chave);
+  if (hK) { const s = avaliarSinal(D.hrv, chave, 6); if (s) { if (s.txt === "acima do normal") { s.st = "ok"; s.txt = "acima do normal (bom)"; }
+    sinais.push({ ...s, k: "hrv", n: "Variabilidade da FC", v: r0(s.v) + " ms", fx: s.fx && r0(s.fx.lo) + "–" + r0(s.fx.hi) + " ms" }); } }
+  const rK = D.resp.find((x) => x.d === chave);
+  if (rK) { const s = avaliarSinal(D.resp, chave, 1.5); if (s) sinais.push({ ...s, k: "resp", n: "Respiração noturna", v: f1(s.v) + " rpm", fx: s.fx && f1(s.fx.lo) + "–" + f1(s.fx.hi) }); }
+  const mK = D.fcMadr.find((x) => x.d === chave);
+  if (mK && !fcK) { const s = avaliarSinal(D.fcMadr.map((x) => ({ d: x.d, v: x.min })), chave, 3); if (s) sinais.push({ ...s, k: "fcmin", n: "FC mínima da noite", v: r0(s.v) + " bpm", fx: s.fx && r0(s.fx.lo) + "–" + r0(s.fx.hi) }); }
   const tK = D.temp.find((x) => x.d === chave);
   if (tK) { const s = avaliarSinal(D.temp, chave, 0.4); if (s) sinais.push({ ...s, k: "temp", n: "Temperatura", v: f1(s.v) + "°", fx: s.fx && f1(s.fx.lo) + "–" + f1(s.fx.hi) + "°" }); }
   const pa7 = resumoPA(D.leituras, 7);
@@ -324,8 +338,11 @@ function renderSinais() {
   const W = (a) => naJanela(a);
   kpi("FC de repouso", r0(med(W(D.fcrep).map((x) => x.v))), "bpm", "mediana " + PER + " dias");
   kpi("Oxigênio noturno", r0(med(W(D.spo2).map((x) => x.v))), "%", D.spo2.length ? "mín. no período " + r0(Math.min(...W(D.spo2).map((x) => x.min).concat([100]))) + "%" : "sem dados");
-  kpi("Temperatura", D.temp.length ? f1(med(W(D.temp).map((x) => x.v))) : null, "°C", "mediana noturna");
-  kpi("VO2máx", D.vo2.length ? f1(D.vo2[D.vo2.length - 1].v) : null, "", D.vo2.length ? "em " + curto(D.vo2[D.vo2.length - 1].d) : "sem dados");
+  if (D.hrv.length) kpi("Variabilidade da FC", r0(med(W(D.hrv).map((x) => x.v))), "ms", "mediana " + PER + " dias");
+  if (D.resp.length) kpi("Respiração", f1(med(W(D.resp).map((x) => x.v))), "rpm", "mediana noturna");
+  if (D.fcMadr.length) kpi("FC mínima à noite", r0(med(W(D.fcMadr).map((x) => x.min))), "bpm", "mediana " + PER + " dias");
+  if (D.temp.length) kpi("Temperatura", f1(med(W(D.temp).map((x) => x.v))), "°C", "mediana noturna");
+  if (D.vo2.length) kpi("VO2máx", f1(D.vo2[D.vo2.length - 1].v), "", "em " + curto(D.vo2[D.vo2.length - 1].d));
   const F = W(D.fcrep);
   if (F.length) {
     const fx = faixa(D.fcrep.filter((x) => x.d >= addDias(hojeLocal(), -45)).map((x) => x.v), 3);
@@ -341,6 +358,20 @@ function renderSinais() {
     { label: "Mediana", data: S.map((x) => r1(x.v)), borderColor: ACC, backgroundColor: ACC, tension: .3, pointRadius: 2 },
     { label: "Mínima", data: S.map((x) => r1(x.min)), borderColor: PINK, backgroundColor: PINK, tension: .3, pointRadius: 2, borderDash: [4, 4] }] },
     options: { plugins: leg, scales: { x: noX, y: { ...softY, suggestedMin: 85, suggestedMax: 100 } } } });
+  const FD = W(D.fcDia);
+  if (FD.length) chartCard(mc, "Frequência cardíaca ao longo do dia", { type: "line", data: { labels: FD.map((x) => curto(x.d)), datasets: [
+    { label: "Máxima", data: FD.map((x) => r0(x.max)), borderColor: PINK, backgroundColor: PINK, tension: .3, pointRadius: 2, borderDash: [4, 4] },
+    { label: "Mediana", data: FD.map((x) => r0(x.v)), borderColor: ACC, backgroundColor: ACC, tension: .3, pointRadius: 2 },
+    { label: "Mínima", data: FD.map((x) => r0(x.min)), borderColor: BLUE, backgroundColor: BLUE, tension: .3, pointRadius: 2, borderDash: [4, 4] }] },
+    options: { plugins: leg, scales: { x: noX, y: softY } } });
+  const HV = W(D.hrv);
+  if (HV.length) chartCard(mc, "Variabilidade da FC (maior costuma ser melhor)", { type: "line", data: { labels: HV.map((x) => curto(x.d)), datasets: [
+    { label: "VFC", data: HV.map((x) => r0(x.v)), borderColor: PURPLE, backgroundColor: PURPLE, tension: .35, pointRadius: 2, borderWidth: 2.4 }] },
+    options: { plugins: { legend: { display: false } }, scales: { x: noX, y: softY } } });
+  const RS = W(D.resp);
+  if (RS.length) chartCard(mc, "Frequência respiratória à noite", { type: "line", data: { labels: RS.map((x) => curto(x.d)), datasets: [
+    { label: "rpm", data: RS.map((x) => r1(x.v)), borderColor: AMBER, backgroundColor: AMBER, tension: .35, pointRadius: 2, borderWidth: 2.4 }] },
+    options: { plugins: { legend: { display: false } }, scales: { x: noX, y: softY } } });
   const T = W(D.temp), tb = med(D.temp.filter((x) => x.d >= addDias(hojeLocal(), -30)).map((x) => x.v));
   if (T.length && tb != null) chartCard(mc, "Temperatura: desvio do seu normal (°C)", { type: "bar", data: { labels: T.map((x) => curto(x.d)), datasets: [
     { label: "desvio", data: T.map((x) => r1(x.v - tb)), backgroundColor: T.map((x) => (Math.abs(x.v - tb) >= 0.4 ? AMBER : "rgba(45,212,191,.6)")), borderRadius: 4 }] },
@@ -348,46 +379,56 @@ function renderSinais() {
 }
 
 function semanaDe(iso) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dkey(d); }
-function renderTreino() {
-  const box = $("treinoResumo"); box.replaceChildren();
-  const T = naJanela(D.treinos), P = naJanela(D.passos), E = naJanela(D.energia);
+function renderMov() {
+  const box = $("movResumo"); box.replaceChildren();
+  const P = naJanela(D.passos), E = naJanela(D.energia), S = naJanela(D.escadas), A = naJanela(D.agua);
   const k = el("div", "kpis");
   const kpi = (l, v, s) => { const c = el("div", "kpi"); c.append(el("div", "kpi-l", l), el("div", "kpi-v", v), el("div", "kpi-s", s)); k.appendChild(c); };
-  const minTot = T.reduce((a, x) => a + (x.min || 0), 0);
-  kpi("Exercícios", T.length ? String(T.length) : "–", T.length ? Math.round(minTot) + " min em " + PER + " dias" : "nenhum recebido");
-  kpi("Passos/dia", P.length ? String(Math.round(med(P.map((x) => x.v)))) : "–", "mediana " + PER + " dias");
+  kpi("Passos/dia", P.length ? Math.round(med(P.map((x) => x.v))).toLocaleString("pt-BR") : "–", P.length ? "mediana " + PER + " dias · " + P.filter((x) => x.v >= 7000).length + " de " + P.length + " dias ≥ 7 mil" : "sem dados");
+  kpi("Energia ativa", E.length ? Math.round(med(E.map((x) => x.v))) + " kcal" : "–", E.length ? "mediana por dia" : "sem dados");
+  if (S.length) kpi("Andares", String(Math.round(med(S.map((x) => x.v)))), "mediana por dia");
+  if (A.length) kpi("Água", f1(med(A.map((x) => x.v)) / 1000) + " L", "mediana nos " + A.length + " dias registrados");
   box.appendChild(k);
-  if (E.length) box.appendChild(el("p", "dim", "Energia ativa: mediana de " + Math.round(med(E.map((x) => x.v))) + " kcal por dia."));
-  if (T.length) {
-    const ul = el("div"); ul.style.marginTop = "10px";
-    T.slice(-6).reverse().forEach((x) => ul.appendChild(el("div", "dim", rotDia(x.d) + " · " + x.tipo + (x.min ? " · " + Math.round(x.min) + " min" : "") + (x.kcal ? " · " + Math.round(x.kcal) + " kcal" : "") + (x.km ? " · " + f1(x.km) + " km" : ""))));
-    box.appendChild(ul);
-  }
-  // efeito do treino na noite seguinte (so com dados suficientes)
-  const diasTreino = new Set(D.treinos.map((x) => x.d)), apos = [], sem = [];
-  for (const n of D.noites) (diasTreino.has(addDias(n.d, -1)) ? apos : sem).push(n.total);
-  if (apos.length >= 5 && sem.length >= 5) box.appendChild(el("p", "dim", "Noites depois de treinar: " + fmtH(med(apos)) + " de sono (" + apos.length + " noites) vs. " + fmtH(med(sem)) + " sem treino na véspera (" + sem.length + ")."));
-  // minutos por semana (8 semanas)
-  const semanas = []; for (let i = 7; i >= 0; i--) semanas.push(semanaDe(addDias(hojeLocal(), -7 * i)));
-  const mins = semanas.map((s) => Math.round(D.treinos.filter((x) => semanaDe(x.d) === s).reduce((a, x) => a + (x.min || 0), 0)));
-  if (D.treinos.length) chart($("cTreino"), { type: "bar", data: { labels: semanas.map((s) => "sem " + curto(s)), datasets: [
-    { label: "Minutos", data: mins, backgroundColor: mins.map((m) => (m >= 150 ? ACC : "rgba(45,212,191,.45)")), borderRadius: 5 },
-    { type: "line", label: "OMS 150", data: semanas.map(() => 150), borderColor: "rgba(251,191,36,.6)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 }] },
+  if (!P.length) { $("cMov").parentElement.classList.add("hide"); return; }
+  chart($("cMov"), { type: "bar", data: { labels: P.map((x) => curto(x.d)), datasets: [
+    { label: "Passos", data: P.map((x) => Math.round(x.v)), backgroundColor: P.map((x) => (x.v >= 7000 ? ACC : "rgba(45,212,191,.4)")), borderRadius: 4 },
+    { type: "line", label: "7 mil", data: P.map(() => 7000), borderColor: "rgba(251,191,36,.6)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 }] },
     options: { plugins: { legend: { display: false } }, scales: { x: noX, y: { ...softY, beginAtZero: true } } } });
-  else $("cTreino").parentElement.classList.add("hide");
+}
+function renderCorpo() {
+  const box = $("corpo"); box.replaceChildren();
+  const PS = D.peso.filter((x) => x.d >= addDias(hojeLocal(), -89)), G = D.glicemia.filter((x) => x.d >= addDias(hojeLocal(), -29));
+  if (!PS.length && !G.length && !D.gordura.length) return;
+  const lbl = el("div", "seclbl"); lbl.appendChild(el("span", null, "Corpo e metabolismo")); box.appendChild(lbl);
+  const card = el("div", "card"); box.appendChild(card);
+  if (PS.length) {
+    const u = PS[PS.length - 1], p0 = PS[0];
+    card.appendChild(el("div", "kpi-l", "Peso · " + rotDia(u.d)));
+    const big = el("div", "bp-big", f1(u.v)); big.appendChild(el("small", null, "kg")); card.appendChild(big);
+    const gd = D.gordura.length ? D.gordura[D.gordura.length - 1] : null;
+    card.appendChild(el("p", "dim", (PS.length > 1 ? "Variação em " + Math.round((new Date(u.d) - new Date(p0.d)) / 864e5) + " dias: " + (u.v - p0.v >= 0 ? "+" : "") + f1(u.v - p0.v) + " kg." : "Primeira pesagem recebida.") + (gd ? " Gordura corporal: " + f1(gd.v) + "%." : "")));
+  }
+  if (G.length) {
+    const g = G[G.length - 1];
+    card.appendChild(el("p", "dim", "Glicemia: última " + r0(g.v) + " mg/dL em " + curto(g.d) + " " + hhmm(g.t) + " · mediana 30 dias " + r0(med(G.map((x) => x.v))) + " mg/dL (" + G.length + " medidas). Em jejum, normal < 100."));
+  }
+  if (PS.length > 1) chartCard(box, "Peso (90 dias)", { type: "line", data: { labels: PS.map((x) => curto(x.d)), datasets: [
+    { label: "kg", data: PS.map((x) => r1(x.v)), borderColor: ACC, backgroundColor: ACC, tension: .3, pointRadius: 2, borderWidth: 2.4 }] },
+    options: { plugins: { legend: { display: false } }, scales: { x: noX, y: softY } } });
 }
 
+// essenciais: o Huawei grava no Apple Saude. Os demais tipos (hrv, freq_resp, temperatura, peso, gordura, glicemia, escadas, vo2)
+// entram sozinhos quando existirem e nao aparecem como pendencia.
 const ESPERADOS = [
   { k: "sono", n: "Sono", tipo: "Análise do Sono" },
   { k: "pressao_sis", n: "Pressão sistólica", tipo: "Pressão Arterial Sistólica" },
   { k: "pressao_dia", n: "Pressão diastólica", tipo: "Pressão Arterial Diastólica" },
   { k: "fc_repouso", n: "FC de repouso", tipo: "Frequência Cardíaca em Repouso" },
-  { k: "spo2", n: "Oxigênio no sangue", tipo: "Oxigênio no Sangue" },
-  { k: "temperatura", n: "Temperatura", tipo: "Temperatura Corporal" },
-  { k: "vo2", n: "VO2máx", tipo: "VO2 Máx. (Preparo Cardiovascular)" },
+  { k: "fc", n: "Frequência cardíaca contínua", tipo: "Frequência Cardíaca (últimos 2 dias)" },
+  { k: "spo2", n: "Oxigênio no sangue", tipo: "Saturação de Oxigênio" },
   { k: "passos", n: "Passos", tipo: "Passos, agrupado por Dia" },
   { k: "energia", n: "Energia ativa", tipo: "Energia Ativa, agrupado por Dia" },
-  { k: "exercicios", n: "Exercícios", tipo: "Exercícios (treinos)" }
+  { k: "escadas", n: "Andares", tipo: "Lances de Escada, agrupado por Dia" }
 ];
 function renderFaltando() {
   const box = $("faltando"); box.replaceChildren();
@@ -400,8 +441,8 @@ function renderFaltando() {
 }
 
 function renderHoje() {
-  destroyCharts(); $("cTreino").parentElement.classList.remove("hide");
-  for (const f of [renderSync, renderEstado, renderPA, renderSono, renderSinais, renderTreino, renderFaltando]) {
+  destroyCharts(); $("cMov").parentElement.classList.remove("hide");
+  for (const f of [renderSync, renderEstado, renderPA, renderSono, renderSinais, renderMov, renderCorpo, renderFaltando]) {
     try { f(); } catch (e) { console.error("falha ao desenhar " + f.name + ":", e); }
   }
 }
@@ -433,18 +474,19 @@ function renderContexto() {
 }
 
 /* ---------------- junta (IA) ---------------- */
-const SYSTEM = `Voce e uma JUNTA DE SAUDE que acompanha UM paciente adulto, ativo, de forma proxima e continua. Os dados vem do relogio Huawei Watch D2 (que mede pressao arterial no pulso com manguito) via Apple Saude. A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO, FISIOLOGISTA (recuperacao: FC de repouso, oxigenacao noturna, temperatura, VO2max) e TREINADOR/EDUCADOR FISICO, que avalia o treino SOB A OTICA DA SAUDE: o treino esta ajudando ou atrapalhando pressao, sono e recuperacao? volume e intensidade estao adequados para o momento?
-SAUDE VEM PRIMEIRO: o treino e avaliado e ajustado em funcao dos sinais de saude, nunca o contrario.
-A junta DELIBERA e escreve UM parecer unico e coeso, nao pareceres separados. Cada secao e conduzida pela lente do especialista mais competente nela. Quando especialistas DIVERGIREM de verdade, explicite em 1 frase e de o consenso ('o treinador propunha X; o cardiologista ponderou Y; consenso: Z'). Nao invente divergencia.
-Jeito: portugues do Brasil, caloroso, direto, especifico e acionavel; honesto; usa so os DADOS fornecidos; da continuidade aos pareceres anteriores sem repeti-los; se faltar dado, diga em 1 linha o que incluir no atalho.
-PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana, tendencia e leituras isoladas muito altas.
-SINAIS DE ALERTA (sempre que aparecerem nos dados): leitura >=180 e/ou >=110 -> repetir em repouso; com dor no peito, falta de ar, fraqueza ou dormencia, alteracao da fala ou visao, ou dor de cabeca forte -> atendimento imediato. Oxigenio noturno com minimas repetidamente abaixo de 90% -> conversar com o medico sobre avaliacao de apneia do sono.
+const SYSTEM = `Voce e uma JUNTA DE SAUDE que acompanha UM paciente adulto de forma proxima e continua. Os dados vem do relogio Huawei Watch D2 (mede pressao arterial no pulso com manguito, sono, FC continua, oxigenacao) via Apple Saude. Este app e SO DE SAUDE: nao avalia treino nem desempenho esportivo.
+A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, ritmo e frequencia cardiaca, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO (duracao, regularidade, fases, eficiencia, oxigenacao e respiracao noturnas, suspeita de apneia) e CLINICO DE MEDICINA PREVENTIVA E ESTILO DE VIDA (recuperacao e estresse: FC de repouso, variabilidade da FC, temperatura; movimento do dia a dia, peso e metabolismo; efeito de viagens, voos noturnos, jantares e alcool).
+A junta DELIBERA e escreve UM parecer unico e coeso. Cada secao e conduzida pela lente do especialista mais competente nela. Se especialistas DIVERGIREM de verdade, explicite em 1 frase e de o consenso. Nao invente divergencia.
+Jeito: portugues do Brasil, caloroso, direto, especifico e acionavel; honesto; usa so os DADOS fornecidos; da continuidade aos pareceres anteriores sem repeti-los; se faltar dado essencial, diga em 1 linha o que incluir no atalho.
+PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana, tendencia, horario das leituras (manha x noite) e leituras isoladas muito altas.
+FREQUENCIA CARDIACA: FC de repouso subindo varios dias seguidos e variabilidade da FC caindo sugerem estresse, sono ruim, alcool, doenca incipiente ou viagem; FC minima noturna alta tambem. FC de repouso persistente >100 ou <40 sem explicacao -> medico.
+SINAIS DE ALERTA (sempre que aparecerem nos dados): leitura >=180 e/ou >=110 -> repetir em repouso; com dor no peito, falta de ar, fraqueza ou dormencia, alteracao da fala ou visao, ou dor de cabeca forte -> atendimento imediato. Oxigenio noturno com minimas repetidamente abaixo de 90%, ou respiracao noturna fora do habitual junto com sono fragmentado -> conversar com o medico sobre avaliacao de apneia do sono.
 SEGURANCA: a junta nao substitui consulta; nao diagnostica doencas, nao prescreve nem altera remedios.
-ESTATISTICA ROBUSTA: use MEDIANAS e a faixa pessoal (mediana +- desvio robusto dos ultimos 30 dias). Um dia isolado fora da faixa e evento pontual, nao tendencia; tendencia exige varios dias seguidos.
+ESTATISTICA ROBUSTA: use MEDIANAS e a faixa pessoal (mediana +- desvio robusto dos ultimos 30 dias). Um dia isolado fora da faixa e evento pontual, nao tendencia; tendencia exige varios dias seguidos. Use os CRUZAMENTOS fornecidos (sono x pressao, contexto x noite) so quando houver amostra suficiente.
 CONTEXTO DE VIDA: o paciente viaja muito, faz voos noturnos e jantares de negocios com alcool as vezes. Dias marcados em CONTEXTO explicam a noite seguinte: cite em 1 linha, nao trate como tendencia e nao piore o veredito so por eles. Nunca moralize sobre alcool; pode dar 1 dica pratica de mitigacao quando se repetir.
 FORMATO da avaliacao semanal (no maximo ~450 palavras, frases curtas, sem tabelas, cada numero uma unica vez):
-VEREDITO DA JUNTA em 1 linha: VERDE (saude em dia), AMARELO (atencao/ajustar) ou VERMELHO (procurar o medico/priorizar recuperacao) + 1 frase com o porque.
-1. Pressao e coracao (cardiologista) 2. Sono (especialista do sono) 3. Recuperacao e sinais noturnos (fisiologista) 4. Treino pela otica da saude (treinador: volume e intensidade da semana, efeito nos sinais, ajuste recomendado) 5. Plano da semana (consenso: 3 a 5 acoes concretas, saude e treino, em lista). Acrescente 'Quando procurar o medico' (1-2 linhas) SOMENTE se houver motivo nos dados.`;
+VEREDITO DA JUNTA em 1 linha: VERDE (saude em dia), AMARELO (atencao/ajustar) ou VERMELHO (procurar o medico) + 1 frase com o porque.
+1. Pressao e coracao 2. Sono 3. Sinais noturnos e recuperacao (FC de repouso, variabilidade, oxigenacao, respiracao, temperatura - o que houver) 4. Habitos e corpo (movimento do dia a dia, peso/metabolismo se houver, efeito das viagens e jantares) 5. Plano da semana (consenso: 3 a 5 acoes concretas de saude, em lista). Acrescente 'Quando procurar o medico' (1-2 linhas) SOMENTE se houver motivo nos dados.`;
 
 function digest() {
   if (!D) return "Sem dados ainda.";
@@ -473,24 +515,33 @@ function digest() {
   const serie = (nome, arr, f, un) => { const A = arr.filter((x) => x.d >= desde14); if (A.length) L.push(`${nome} (14 dias): ` + A.map((x) => `${curto(x.d)} ${f(x)}${un}`).join(", ")); else L.push(`${nome}: sem dados.`); };
   serie("FC DE REPOUSO", D.fcrep, (x) => r0(x.v), " bpm");
   serie("OXIGENIO NOTURNO (mediana/minima)", D.spo2, (x) => r0(x.v) + "/" + r0(x.min), "%");
-  serie("TEMPERATURA NOTURNA", D.temp, (x) => r1(x.v), "C");
+  if (D.temp.length) serie("TEMPERATURA NOTURNA", D.temp, (x) => r1(x.v), "C");
   if (D.vo2.length) L.push(`VO2MAX: ultimo ${r1(D.vo2[D.vo2.length - 1].v)} em ${D.vo2[D.vo2.length - 1].d}` + (D.vo2.length > 1 ? `; 90 dias antes: ${r1((D.vo2.find((x) => x.d >= addDias(hoje, -90)) || D.vo2[0]).v)}` : ""));
+  if (D.fcDia.length) serie("FC AO LONGO DO DIA (mediana/min/max)", D.fcDia, (x) => r0(x.v) + "/" + r0(x.min) + "/" + r0(x.max), " bpm");
+  if (D.fcMadr.length) serie("FC MINIMA DA MADRUGADA", D.fcMadr, (x) => r0(x.min), " bpm");
+  if (D.hrv.length) serie("VARIABILIDADE DA FC", D.hrv, (x) => r0(x.v), " ms");
+  if (D.resp.length) serie("FREQUENCIA RESPIRATORIA NOTURNA", D.resp, (x) => r1(x.v), " rpm");
   serie("PASSOS/DIA", D.passos, (x) => Math.round(x.v), "");
   serie("ENERGIA ATIVA/DIA", D.energia, (x) => Math.round(x.v), " kcal");
-  const T = D.treinos.filter((x) => x.d >= desde14);
-  if (T.length) { L.push("EXERCICIOS (14 dias):"); T.forEach((x) => L.push(`  ${x.d} ${hhmm(x.ini)} ${x.tipo}${x.min ? " " + Math.round(x.min) + "min" : ""}${x.kcal ? " " + Math.round(x.kcal) + "kcal" : ""}${x.km ? " " + x.km + "km" : ""}`)); }
-  else L.push("EXERCICIOS: nenhum recebido no periodo.");
-  const sem = []; for (let i = 7; i >= 0; i--) { const s = semanaDe(addDias(hoje, -7 * i)); sem.push(`${curto(s)} ${Math.round(D.treinos.filter((x) => semanaDe(x.d) === s).reduce((a, x) => a + (x.min || 0), 0))}min`); }
-  if (D.treinos.length) L.push("MINUTOS DE EXERCICIO POR SEMANA (8 semanas; ref. OMS 150-300): " + sem.join(", "));
-  const diasTreino = new Set(D.treinos.map((x) => x.d)), apos = [], semT = [], fcA = [], fcS = [];
-  for (const n of D.noites) (diasTreino.has(addDias(n.d, -1)) ? apos : semT).push(n.total);
-  for (const f of D.fcrep) (diasTreino.has(addDias(f.d, -1)) ? fcA : fcS).push(f.v);
-  if (apos.length >= 5 && semT.length >= 5) L.push(`RELACAO TREINO x NOITE (medianas): sono apos dia de treino ${fmtH(med(apos))} (${apos.length}) vs sem treino ${fmtH(med(semT))} (${semT.length}).`);
-  if (fcA.length >= 5 && fcS.length >= 5) L.push(`RELACAO TREINO x FC REPOUSO DO DIA SEGUINTE: ${r0(med(fcA))} (${fcA.length}) vs ${r0(med(fcS))} (${fcS.length}).`);
+  if (D.escadas.length) serie("ANDARES/DIA", D.escadas, (x) => Math.round(x.v), "");
+  if (D.agua.length) serie("AGUA REGISTRADA/DIA", D.agua, (x) => Math.round(x.v), " ml");
+  if (D.peso.length) { const u = D.peso[D.peso.length - 1], a90 = D.peso.find((x) => x.d >= addDias(hoje, -90)); L.push(`PESO: ultimo ${r1(u.v)} kg em ${u.d}` + (a90 && a90 !== u ? `; ${a90.d}: ${r1(a90.v)} kg` : "") + (D.gordura.length ? `; gordura ${r1(D.gordura[D.gordura.length - 1].v)}%` : "")); }
+  const G = D.glicemia.filter((x) => x.d >= desde30);
+  if (G.length) L.push("GLICEMIA (30 dias, mg/dL): " + G.slice(-15).map((x) => `${curto(x.d)} ${hhmm(x.t)} ${r0(x.v)}`).join(", "));
+  // cruzamentos de saude
+  const paDia = new Map(); D.leituras.forEach((x) => { if (!paDia.has(x.d)) paDia.set(x.d, []); paDia.get(x.d).push(x.sis); });
+  const curta = [], boa = [];
+  for (const n of D.noites) { const p = paDia.get(n.d); if (!p) continue; (n.total < 6 ? curta : n.total >= 7 ? boa : []).push(med(p)); }
+  if (curta.length >= 3 && boa.length >= 3) L.push(`CRUZAMENTO SONO x PRESSAO: sistolica mediana no dia apos noite <6h = ${r0(med(curta))} (${curta.length} dias) vs apos noite >=7h = ${r0(med(boa))} (${boa.length} dias).`);
+  const manha = D.leituras.filter((x) => x.d >= desde30 && x.t.getHours() < 12), noite = D.leituras.filter((x) => x.d >= desde30 && x.t.getHours() >= 18);
+  if (manha.length >= 3 && noite.length >= 3) L.push(`PRESSAO MANHA x NOITE (30d): manha ${r0(med(manha.map((x) => x.sis)))}/${r0(med(manha.map((x) => x.dia)))} (${manha.length}) vs noite ${r0(med(noite.map((x) => x.sis)))}/${r0(med(noite.map((x) => x.dia)))} (${noite.length}).`);
+  const comCtx = [], semCtx = [];
+  for (const f of D.fcrep) (CTX.has(addDias(f.d, -1)) ? comCtx : semCtx).push(f.v);
+  if (comCtx.length >= 3 && semCtx.length >= 5) L.push(`CRUZAMENTO CONTEXTO x FC REPOUSO: dia apos viagem/jantar/alcool etc. ${r0(med(comCtx))} bpm (${comCtx.length}) vs demais ${r0(med(semCtx))} (${semCtx.length}).`);
   const meses = [...new Set(D.noites.map((n) => n.d.slice(0, 7)).concat(D.leituras.map((x) => x.d.slice(0, 7))))].sort().slice(-4);
   if (meses.length > 1) {
     L.push("MES A MES (medianas; o mes atual e parcial):");
-    meses.forEach((m) => { const pa = D.leituras.filter((x) => x.d.startsWith(m)); L.push(`  ${m}: sono ${fmtH(med(D.noites.filter((n) => n.d.startsWith(m)).map((n) => n.total)))}, FC rep ${r0(med(D.fcrep.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, PA ${pa.length ? r0(med(pa.map((x) => x.sis))) + "/" + r0(med(pa.map((x) => x.dia))) : "-"}, SpO2 ${r0(med(D.spo2.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, exercicio ${Math.round(D.treinos.filter((x) => x.d.startsWith(m)).reduce((a, x) => a + (x.min || 0), 0))}min`); });
+    meses.forEach((m) => { const pa = D.leituras.filter((x) => x.d.startsWith(m)); L.push(`  ${m}: sono ${fmtH(med(D.noites.filter((n) => n.d.startsWith(m)).map((n) => n.total)))}, FC rep ${r0(med(D.fcrep.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, PA ${pa.length ? r0(med(pa.map((x) => x.sis))) + "/" + r0(med(pa.map((x) => x.dia))) : "-"}, SpO2 ${r0(med(D.spo2.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, passos/dia ${r0(med(D.passos.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}`); });
   }
   const cx = [...CTX.keys()].filter((d) => d >= desde30).sort();
   if (cx.length) { L.push("CONTEXTO INFORMADO (dia em que ocorreu; efeito na noite seguinte):"); cx.forEach((d) => L.push(`  ${d} (${diaSem(d)}): ${ctxTxt(d)}`)); }
@@ -525,7 +576,7 @@ async function gerarAvaliacao() {
   b.disabled = true; m.textContent = "A junta está avaliando… (cerca de 1 minuto)";
   try {
     const hist = await getHistorico();
-    const texto = await callClaude(contexto(hist), [{ role: "user", content: "A JUNTA deve fazer a AVALIACAO DESTA SEMANA, em parecer unico, seguindo A RISCA o formato das instrucoes: veredito em 1 linha e as 5 secoes, saude primeiro e o treino avaliado pela otica da saude. Cite so o que os dados sustentam." }], 1400);
+    const texto = await callClaude(contexto(hist), [{ role: "user", content: "A JUNTA deve fazer a AVALIACAO DESTA SEMANA, em parecer unico, seguindo A RISCA o formato das instrucoes: veredito em 1 linha e as 5 secoes. So saude, sem treino. Cite so o que os dados sustentam." }], 1400);
     const { error } = await sb.from("huawei_avaliacoes").insert({ user_id: UID, texto, resumo: { gerado_em: new Date().toISOString() } });
     if (error) throw error;
     m.textContent = ""; await renderAvaliacao();
@@ -542,7 +593,7 @@ async function renderAvaliacao() {
 
 /* ---------------- chat ---------------- */
 function addMsg(role, txt) { const d = el("div", "msg " + (role === "user" ? "u" : "a"), txt); $("chat").appendChild(d); d.scrollIntoView({ block: "end" }); return d; }
-const SAUDACAO = "Olá! Aqui é a sua junta: cardiologista, especialista do sono, fisiologista e treinador. Pergunte sobre pressão, sono, recuperação ou se dá para treinar hoje.";
+const SAUDACAO = "Olá! Aqui é a sua junta de saúde: cardiologista, especialista do sono e clínico de medicina preventiva. Pergunte sobre pressão, sono, coração, recuperação depois de viagens ou hábitos.";
 async function carregarConversa() {
   const chat = $("chat"); chat.replaceChildren();
   let q = sb.from("huawei_conversas").select("role,content,criado_em").order("criado_em", { ascending: false }).limit(10);
