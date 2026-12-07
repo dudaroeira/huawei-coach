@@ -1,0 +1,271 @@
+<!DOCTYPE html><html lang="pt-BR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0d0e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Saúde">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Huawei Coach</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+ :root{
+   --acc:#2dd4bf; --ink:#04201d; --bg:#0a0d0e; --bg2:#060809;
+   --card:#13181a; --card2:#0c1012; --seg:#101416;
+   --txt:#eef4f3; --txt2:#d3dcdb; --mut:#93a19f; --mut2:#76827f; --mut3:#5f6a68;
+   --line:rgba(255,255,255,.06); --line2:rgba(255,255,255,.09); --accline:rgba(45,212,191,.25);
+   --ok:#34d399; --warn:#fbbf24; --bad:#f87171; --info:#60a5fa;
+ }
+ *{box-sizing:border-box;min-width:0;}
+ ::-webkit-scrollbar{width:0;height:0;} *{scrollbar-width:none;}
+ html,body{margin:0;height:100%;background:var(--bg2);}
+ body{color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;}
+ input,textarea,button,select{font-family:inherit;}
+ input::placeholder,textarea::placeholder{color:var(--mut3);}
+ canvas{max-width:100%!important;}
+ .hide{display:none!important;}
+ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px;}
+
+ /* login */
+ .login{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;justify-content:center;
+   padding:0 32px env(safe-area-inset-bottom);background:radial-gradient(120% 60% at 50% 0%,#0f1c1b 0%,#0a0d0e 60%);}
+ .login h1{font-size:30px;font-weight:850;letter-spacing:-.5px;margin:0;}
+ .login .sub{font-size:14px;color:var(--mut);margin-top:8px;line-height:1.5;}
+ .blob{width:58px;height:58px;border-radius:18px;display:grid;place-items:center;background:var(--acc);margin-bottom:22px;}
+
+ /* shell */
+ .app{display:flex;flex-direction:column;height:100dvh;}
+ header{flex:0 0 auto;display:flex;align-items:center;gap:11px;
+   padding:calc(env(safe-area-inset-top) + 14px) 18px 14px;background:var(--bg);border-bottom:1px solid var(--line);}
+ .logo{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:var(--acc);flex:0 0 auto;}
+ .brand b{font-size:16.5px;font-weight:850;display:block;}
+ .brand span{font-size:9.5px;color:var(--mut2);text-transform:uppercase;letter-spacing:1.6px;font-weight:800;margin-top:2px;display:block;}
+ .ghost{background:rgba(255,255,255,.06);color:var(--txt2);border:1px solid var(--line2);border-radius:11px;padding:9px 13px;font-size:12.5px;font-weight:700;cursor:pointer;min-height:40px;}
+ .scroll{flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch;}
+ main{padding:16px 16px 28px;max-width:720px;margin:0 auto;}
+
+ .seclbl{display:flex;align-items:center;gap:8px;margin:24px 4px 11px;}
+ .seclbl::before{content:"";width:16px;height:3px;border-radius:3px;background:var(--acc);}
+ .seclbl span{font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:var(--mut);font-weight:800;}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px 14px;}
+ .dim{color:var(--mut2);font-size:12.5px;line-height:1.55;}
+ .h1{font-size:19px;font-weight:850;}
+ .in{width:100%;background:var(--card2);color:var(--txt);border:1px solid var(--line2);border-radius:12px;padding:13px;font-size:15px;outline:none;}
+ .in:focus{border-color:var(--acc);}
+ .btn{background:var(--acc);color:var(--ink);border:0;border-radius:12px;padding:14px 18px;font-size:14px;font-weight:850;cursor:pointer;min-height:44px;}
+ .btn:disabled{opacity:.5;}
+ .btn.block{width:100%;}
+
+ /* faixa de status */
+ .sync{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--mut);padding:10px 13px;border-radius:12px;background:var(--card);border:1px solid var(--line);}
+ .dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:var(--mut3);}
+ .dot.ok{background:var(--ok);} .dot.warn{background:var(--warn);} .dot.bad{background:var(--bad);}
+
+ /* estado de saude */
+ .hero{background:linear-gradient(140deg,#0f1f1d 0%,#13181a 60%);border:1px solid var(--accline);border-radius:22px;padding:18px;}
+ .hero-k{font-size:10px;color:var(--mut2);text-transform:uppercase;letter-spacing:1.6px;font-weight:800;}
+ .hero-t{font-size:22px;font-weight:850;margin-top:5px;}
+ .hero-d{font-size:13px;color:var(--mut);margin-top:5px;line-height:1.5;}
+ .sig{display:grid;grid-template-columns:1fr auto auto;gap:4px 12px;align-items:center;padding:11px 2px;border-top:1px solid var(--line);}
+ .sig:first-of-type{border-top:0;}
+ .sig-n{font-size:13.5px;color:var(--txt2);font-weight:700;}
+ .sig-r{font-size:11.5px;color:var(--mut2);grid-column:1/2;}
+ .sig-v{font-size:17px;font-weight:850;text-align:right;font-variant-numeric:tabular-nums;grid-row:1/3;grid-column:2/3;}
+ .tag{font-size:10.5px;font-weight:850;border-radius:999px;padding:4px 9px;grid-row:1/3;grid-column:3/4;white-space:nowrap;}
+ .tag.ok{background:rgba(52,211,153,.14);color:var(--ok);}
+ .tag.warn{background:rgba(251,191,36,.14);color:var(--warn);}
+ .tag.bad{background:rgba(248,113,113,.15);color:var(--bad);}
+ .tag.none{background:rgba(255,255,255,.06);color:var(--mut2);}
+
+ /* kpis */
+ .kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+ .kpi{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:13px 14px;}
+ .kpi-l{font-size:10px;color:var(--mut2);text-transform:uppercase;letter-spacing:.8px;font-weight:800;}
+ .kpi-v{font-size:25px;font-weight:850;margin-top:7px;font-variant-numeric:tabular-nums;}
+ .kpi-v small{font-size:12px;color:var(--mut2);font-weight:700;margin-left:3px;}
+ .kpi-s{font-size:11px;color:var(--mut3);margin-top:4px;font-weight:600;}
+
+ /* sono */
+ .hyp{display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--card2);margin:12px 0 10px;}
+ .hyp i{display:block;height:100%;}
+ .leg{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px;color:var(--mut);}
+ .leg b{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;vertical-align:-1px;}
+
+ /* pressao */
+ .bp-big{font-size:34px;font-weight:850;font-variant-numeric:tabular-nums;letter-spacing:-1px;}
+ .bp-big small{font-size:13px;color:var(--mut2);font-weight:700;margin-left:4px;letter-spacing:0;}
+ .alert{border-radius:14px;padding:12px 14px;font-size:13px;line-height:1.5;margin-top:12px;}
+ .alert.bad{background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.35);color:#fecaca;}
+ .alert.warn{background:rgba(251,191,36,.10);border:1px solid rgba(251,191,36,.3);color:#fde68a;}
+
+ /* segmented */
+ .seg{display:flex;gap:5px;background:var(--seg);border:1px solid var(--line);border-radius:14px;padding:5px;}
+ .seg button{flex:1;background:transparent;color:var(--mut);border:0;border-radius:9px;padding:10px 4px;font-size:12.5px;font-weight:800;cursor:pointer;min-height:40px;}
+ .seg button.on{background:var(--acc);color:var(--ink);}
+ .chartbox{height:180px;}
+
+ /* contexto */
+ .ctx-nav{display:flex;align-items:center;gap:8px;}
+ .ctx-nav button{flex:0 0 auto;min-width:44px;}
+ .ctx-nav button:disabled{opacity:.3;}
+ #ctxDia{flex:1;text-align:center;font-size:14px;font-weight:800;}
+ .chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 12px;}
+ .chip{background:rgba(255,255,255,.06);border:1px solid var(--line2);color:var(--txt2);border-radius:999px;padding:11px 15px;font-size:13px;font-weight:700;cursor:pointer;min-height:40px;}
+ .chip.on{background:var(--acc);border-color:var(--acc);color:var(--ink);}
+
+ /* faltando */
+ .miss{font-size:12.5px;color:var(--mut);line-height:1.6;}
+ .miss code{color:var(--acc);font-size:12px;}
+
+ /* avaliacao e chat */
+ .coach{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:14px;padding:16px;white-space:pre-wrap;line-height:1.62;font-size:14px;color:var(--txt2);}
+ .coach.dim{border-left-color:var(--mut2);white-space:normal;}
+ #t-junta{display:flex;flex-direction:column;min-height:100%;padding:0;max-width:720px;}
+ .chatbar{display:flex;gap:9px;padding:14px 16px 8px;position:sticky;top:0;background:var(--bg);z-index:5;}
+ #chat{flex:1;display:flex;flex-direction:column;gap:11px;padding:8px 16px 14px;}
+ .msg{max-width:86%;padding:12px 15px;border-radius:18px;font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word;}
+ .msg.u{align-self:flex-end;background:var(--acc);color:var(--ink);font-weight:500;border-bottom-right-radius:5px;}
+ .msg.a{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:5px;}
+ .chatform{position:sticky;bottom:0;display:flex;gap:9px;align-items:flex-end;padding:10px 16px 14px;background:linear-gradient(180deg,rgba(10,13,14,0),#0a0d0e 30%);}
+ .chatform textarea{flex:1;resize:none;max-height:120px;line-height:1.4;}
+ .send{flex:0 0 auto;width:46px;height:46px;border:0;border-radius:14px;background:var(--acc);display:grid;place-items:center;cursor:pointer;}
+
+ .tabbar{flex:0 0 auto;display:flex;gap:2px;padding:9px 10px calc(env(safe-area-inset-bottom) + 12px);background:var(--bg);border-top:1px solid var(--line);}
+ .tabbar button{flex:1;background:transparent;border:0;color:var(--mut2);display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px 4px;font-size:11px;font-weight:700;cursor:pointer;position:relative;min-height:44px;}
+ .tabbar button svg{width:23px;height:23px;stroke:currentColor;fill:none;stroke-width:2;pointer-events:none;}
+ .tabbar button.on{color:var(--acc);}
+ .tabbar button.on::after{content:"";position:absolute;top:-9px;width:22px;height:3px;border-radius:3px;background:var(--acc);}
+</style></head><body>
+
+<div id="login" class="login hide">
+  <div class="blob"><svg viewBox="0 0 24 24" width="30" height="30" fill="none"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" stroke="#04201d" stroke-width="2.2" stroke-linejoin="round"/><path d="M6.5 12h3l1.5-2.5 2 5 1.5-2.5h3" stroke="#04201d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+  <h1>Huawei Coach</h1>
+  <div class="sub">Sua junta de saúde. Entre com o seu e-mail e senha (a mesma do Fé em Foco).</div>
+  <input id="email" class="in" style="margin-top:22px" type="email" inputmode="email" autocomplete="username" placeholder="seu@email.com" aria-label="E-mail">
+  <input id="senha" class="in" style="margin-top:10px" type="password" autocomplete="current-password" placeholder="senha" aria-label="Senha">
+  <button id="entrar" class="btn block" style="margin-top:14px">Entrar</button>
+  <button id="esqueci" class="ghost" style="width:100%;margin-top:8px">Esqueci a senha</button>
+  <p id="loginMsg" class="dim" style="margin-top:14px" aria-live="polite"></p>
+</div>
+
+<div id="app" class="app hide">
+  <header>
+    <div class="logo"><svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" stroke="#04201d" stroke-width="2.4" stroke-linejoin="round"/></svg></div>
+    <div class="brand"><b>Huawei Coach</b><span>Saúde primeiro</span></div>
+  </header>
+
+  <div class="scroll" id="scroll">
+    <main id="t-hoje">
+      <div id="sync" class="sync"><span class="dot"></span><span id="syncTxt">Carregando…</span></div>
+
+      <div class="seclbl"><span>Estado de saúde</span></div>
+      <div class="hero">
+        <div class="hero-k">Sinais da última noite vs. o seu normal</div>
+        <div id="estadoT" class="hero-t">—</div>
+        <div id="estadoD" class="hero-d"></div>
+        <div id="sinais" style="margin-top:12px"></div>
+      </div>
+
+      <div class="seclbl"><span>Contexto do dia</span></div>
+      <div class="card" id="ctxCard">
+        <div class="ctx-nav">
+          <button id="ctxPrev" class="ghost" aria-label="Dia anterior">&#9664;</button>
+          <span id="ctxDia"></span>
+          <button id="ctxNext" class="ghost" aria-label="Próximo dia">&#9654;</button>
+        </div>
+        <div id="ctxChips" class="chips"></div>
+        <input id="ctxNota" class="in" type="text" maxlength="200" placeholder="Observação (sintomas, remédio, estresse…)" aria-label="Observação do dia">
+        <p class="dim" style="margin:10px 2px 0">Marque no dia em que aconteceu. A junta lê o efeito na noite seguinte.</p>
+        <p id="ctxMsg" class="dim" style="margin:4px 2px 0" aria-live="polite"></p>
+      </div>
+
+      <div class="seclbl"><span>Período</span></div>
+      <div class="seg" id="seg">
+        <button data-p="14" class="on">14 dias</button>
+        <button data-p="30">30 dias</button>
+        <button data-p="90">90 dias</button>
+      </div>
+
+      <div class="seclbl"><span>Pressão arterial</span></div>
+      <div class="card">
+        <div id="bpResumo"></div>
+        <div class="chartbox" style="margin-top:12px"><canvas id="cBP" aria-label="Pressão arterial por leitura"></canvas></div>
+        <p class="dim" style="margin:10px 2px 0">Faixas da Diretriz Brasileira de Hipertensão 2025. Medidas de relógio não fecham diagnóstico: confirme com aparelho de braço e com seu médico.</p>
+      </div>
+
+      <div class="seclbl"><span>Sono</span></div>
+      <div class="card">
+        <div id="sonoResumo"></div>
+        <div class="chartbox" style="margin-top:12px"><canvas id="cSono" aria-label="Horas de sono por noite, por fase"></canvas></div>
+      </div>
+
+      <div class="seclbl"><span>Coração e sinais noturnos</span></div>
+      <div id="kpis" class="kpis"></div>
+      <div class="card" style="margin-top:10px"><div class="chartbox"><canvas id="cFC" aria-label="FC de repouso com a sua faixa normal"></canvas></div></div>
+      <div id="maisCharts"></div>
+
+      <div class="seclbl"><span>Treino pela ótica da saúde</span></div>
+      <div class="card">
+        <div id="treinoResumo"></div>
+        <div class="chartbox" style="margin-top:12px"><canvas id="cTreino" aria-label="Minutos de exercício por semana"></canvas></div>
+        <p class="dim" style="margin:10px 2px 0">Referência da OMS para adultos: 150 a 300 minutos de atividade moderada por semana, mais força 2 vezes.</p>
+      </div>
+
+      <div id="faltando"></div>
+    </main>
+
+    <main id="t-avaliacao" class="hide">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:10px">
+        <div class="h1">Avaliação da junta</div>
+        <button id="gerarAval" class="ghost">Gerar avaliação</button>
+      </div>
+      <p id="avalMsg" class="dim" aria-live="polite"></p>
+      <div id="coachBox"></div>
+    </main>
+
+    <main id="t-junta" class="hide">
+      <div class="chatbar">
+        <div class="dim" style="flex:1;align-self:center">Converse com a junta sobre sono, pressão e recuperação.</div>
+        <button id="novaConv" class="ghost">+ Nova</button>
+      </div>
+      <div id="chat"></div>
+      <div class="chatform">
+        <textarea id="q" class="in" rows="1" placeholder="Pergunte à junta…" aria-label="Mensagem"></textarea>
+        <button id="enviar" class="send" aria-label="Enviar"><svg viewBox="0 0 24 24" width="20" height="20" fill="none"><path d="M4 11.5l15-7-6.2 15.2-2.3-5.9L4 11.5z" fill="#04201d"/></svg></button>
+      </div>
+    </main>
+
+    <main id="t-ajustes" class="hide">
+      <div class="h1" style="margin-bottom:16px">Ajustes</div>
+      <div class="card">
+        <div class="kpi-l" style="margin-bottom:9px">Chave da IA (só neste aparelho)</div>
+        <input id="apikey" class="in" type="password" placeholder="sk-ant-…" aria-label="Chave da IA">
+        <button id="salvarKey" class="btn" style="margin-top:12px">Salvar chave</button>
+        <p id="keyMsg" class="dim" style="margin-top:10px">A chave fica só neste aparelho e é usada para falar com a Claude.</p>
+      </div>
+      <div id="novaSenhaBox" class="card hide" style="margin-top:12px">
+        <div class="kpi-l" style="margin-bottom:9px">Defina a nova senha</div>
+        <input id="novaSenha" class="in" type="password" autocomplete="new-password" placeholder="nova senha (8+ caracteres)" aria-label="Nova senha">
+        <button id="salvarSenha" class="btn" style="margin-top:12px">Salvar senha</button>
+        <p id="senhaMsg" class="dim" style="margin-top:10px" aria-live="polite"></p>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <div class="kpi-l" style="margin-bottom:9px">Conta</div>
+        <p id="conta" class="dim"></p>
+        <button id="sair" class="ghost" style="margin-top:6px">Sair</button>
+      </div>
+    </main>
+  </div>
+
+  <nav class="tabbar">
+    <button data-t="hoje" class="on"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" stroke-linejoin="round"/></svg>Hoje</button>
+    <button data-t="avaliacao"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M8.5 12l2 2 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>Avaliação</button>
+    <button data-t="junta"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-4 4z" stroke-linejoin="round"/></svg>Junta</button>
+    <button data-t="ajustes"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M4.2 7l2.1 1.2M17.7 15.8l2.1 1.2M4.2 17l2.1-1.2M17.7 8.2l2.1-1.2" stroke-linecap="round"/></svg>Ajustes</button>
+  </nav>
+</div>
+
+<script>if(window.Chart){Chart.defaults.color="#8a9694";Chart.defaults.borderColor="rgba(255,255,255,.06)";Chart.defaults.font.family="-apple-system,Segoe UI,Roboto,sans-serif";Chart.defaults.font.size=11;}</script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body></html>

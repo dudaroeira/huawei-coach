@@ -1,0 +1,631 @@
+/* Huawei Coach - saude em primeiro lugar, com avaliacao de treino.
+   Dados: tabelas huawei_* no Supabase (enviadas pelo atalho do iPhone). Login com e-mail e senha.
+   Chave da IA: so neste aparelho. */
+const CFG = window.CFG;
+const sb = supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit", storageKey: "huawei-coach-auth" }
+});
+const $ = (id) => document.getElementById(id);
+const KEYLS = "huawei_coach_api_key", KEYSINCE = "hw_conv_since";
+
+let UID = null, EMAIL = null, ROWS = [], ULT_ENVIO = null, D = null, PER = 14, charts = [];
+let CTX = new Map(), CTX_DIA = null, CTX_OK = true, ENTROU = false;
+
+/* ---------------- utilidades ---------------- */
+const pad = (n) => String(n).padStart(2, "0");
+const dkey = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); // data local
+const hojeLocal = () => dkey(new Date());
+function addDias(iso, n) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return dkey(d); }
+const DSEM = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const diaSem = (iso) => DSEM[new Date(iso + "T12:00:00").getDay()];
+const curto = (iso) => iso.slice(8, 10) + "/" + iso.slice(5, 7);
+function rotDia(iso) {
+  const h = hojeLocal(), base = diaSem(iso) + " " + curto(iso);
+  return iso === h ? "Hoje · " + base : iso === addDias(h, -1) ? "Ontem · " + base : base;
+}
+const hhmm = (d) => pad(d.getHours()) + ":" + pad(d.getMinutes());
+const med = (a) => { a = a.filter((v) => v != null && !isNaN(v)).sort((x, y) => x - y); if (!a.length) return null; const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+const r1 = (v) => (v == null ? null : Math.round(v * 10) / 10);
+const r0 = (v) => (v == null ? null : Math.round(v));
+const f1 = (v) => (v == null || isNaN(v) ? "–" : Number(v).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+const fmtH = (h) => { if (h == null) return "–"; const m = Math.round(h * 60); return Math.floor(m / 60) + "h" + pad(m % 60); };
+const semAcento = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+function num(r) {
+  if (r.valor_num != null) return Number(r.valor_num);
+  const m = String(r.valor || "").replace(",", ".").match(/-?\d+(\.\d+)?/);
+  return m ? Number(m[0]) : null;
+}
+// faixa pessoal robusta (mediana +- 2 desvios robustos, com largura minima)
+function faixa(vals, minAbs) {
+  vals = vals.filter((v) => v != null);
+  if (vals.length < 10) return null;
+  const m = med(vals), mad = med(vals.map((v) => Math.abs(v - m)));
+  const w = Math.max(2 * 1.4826 * mad, minAbs);
+  return { m, lo: m - w, hi: m + w, n: vals.length };
+}
+function el(tag, cls, txt) { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
+
+/* ---------------- contexto do dia ---------------- */
+const CTX_TAGS = [
+  { k: "viagem", l: "Viagem" }, { k: "voo_noturno", l: "Voo noturno" }, { k: "jantar", l: "Jantar de negócios" },
+  { k: "alcool", l: "Álcool" }, { k: "doente", l: "Doente / sintomas" }, { k: "estresse", l: "Estresse alto" }
+];
+const CTX_ROT = Object.fromEntries(CTX_TAGS.map((t) => [t.k, t.l]));
+function ctxTxt(dia) { const c = CTX.get(dia); if (!c) return ""; const t = (c.tags || []).map((k) => CTX_ROT[k] || k); if (c.nota) t.push("obs: " + c.nota); return t.join(", "); }
+
+/* ---------------- derivacao dos dados ---------------- */
+function estagio(v) {
+  const s = semAcento(v);
+  if (/sem dormir|acordad|desperto|awake/.test(s)) return "awake";
+  if (/na cama|in bed|inbed/.test(s)) return "inbed";
+  if (/profund|deep/.test(s)) return "deep";
+  if (/\brem\b/.test(s)) return "rem";
+  if (/essencial|leve|core|light/.test(s)) return "core";
+  return "unspec";
+}
+function uniaoHoras(iv) { // soma de intervalos sem contar sobreposicao duas vezes
+  iv = iv.slice().sort((a, b) => a[0] - b[0]); let tot = 0, cs = null, ce = null;
+  for (const [s, e] of iv) { if (cs == null) { cs = s; ce = e; } else if (s <= ce) { ce = Math.max(ce, e); } else { tot += ce - cs; cs = s; ce = e; } }
+  if (cs != null) tot += ce - cs; return tot / 36e5;
+}
+function serieDia(arr, modo, norm, filtro) {
+  const m = new Map();
+  for (const r of arr || []) {
+    let v = num(r); if (v == null) continue; if (norm) v = norm(v);
+    const t = new Date(r.inicio); if (filtro && !filtro(t)) continue;
+    const k = modo && modo.chave ? modo.chave(t) : dkey(t);
+    if (!m.has(k)) m.set(k, []); m.get(k).push(v);
+  }
+  return [...m].map(([d, vs]) => ({
+    d, n: vs.length, min: Math.min(...vs), max: Math.max(...vs),
+    v: modo && modo.f === "sum" ? vs.reduce((a, b) => a + b, 0) : modo && modo.f === "last" ? vs[vs.length - 1] : med(vs)
+  })).sort((a, b) => (a.d < b.d ? -1 : 1));
+}
+const noiteDe = (t) => dkey(new Date(t.getTime() + 6 * 36e5)); // sono que comeca as 23h do dia 6 conta como noite do dia 7
+
+function derivar(rows) {
+  const by = {}; rows.forEach((r) => (by[r.tipo] = by[r.tipo] || []).push(r));
+  // sono
+  const N = new Map();
+  for (const r of by.sono || []) {
+    if (!r.fim) continue; const a = new Date(r.inicio), b = new Date(r.fim), h = (b - a) / 36e5;
+    if (!(h > 0 && h < 16)) continue;
+    const hr = a.getHours(); if (hr >= 10 && hr < 18) continue; // cochilo de dia fica de fora
+    const k = noiteDe(a), st = estagio(r.valor);
+    if (!N.has(k)) N.set(k, { d: k, core: 0, deep: 0, rem: 0, awake: 0, unspec: 0, inbed: 0, iv: [], ini: a, fim: b });
+    const n = N.get(k); n[st] += h; if (st !== "awake" && st !== "inbed") n.iv.push([a.getTime(), b.getTime()]);
+    if (a < n.ini) n.ini = a; if (b > n.fim) n.fim = b;
+  }
+  const noites = [...N.values()].map((n) => {
+    const soma = n.core + n.deep + n.rem + n.unspec, uni = uniaoHoras(n.iv), esc = soma > uni * 1.05 && soma > 0 ? uni / soma : 1;
+    const total = n.iv.length ? uni : n.inbed;
+    const janela = (n.fim - n.ini) / 36e5;
+    return { d: n.d, total, deep: n.deep * esc, rem: n.rem * esc, core: n.core * esc, unspec: n.unspec * esc, awake: n.awake,
+      ini: n.ini, fim: n.fim, efic: janela > 0 ? Math.min(1, total / janela) : null, aprox: !n.iv.length };
+  }).filter((n) => n.total > 0.5).sort((a, b) => (a.d < b.d ? -1 : 1));
+
+  // pressao: junta sistolica e diastolica pelo horario da leitura
+  const dia = new Map((by.pressao_dia || []).map((r) => [new Date(r.inicio).getTime(), num(r)]));
+  const leituras = [];
+  for (const r of by.pressao_sis || []) {
+    const t = new Date(r.inicio).getTime(); let di = dia.get(t);
+    if (di == null) { for (const [tt, v] of dia) if (Math.abs(tt - t) <= 120000) { di = v; break; } }
+    const s = num(r); if (s != null && di != null) leituras.push({ t: new Date(t), d: dkey(new Date(t)), sis: s, dia: di });
+  }
+  leituras.sort((a, b) => a.t - b.t);
+
+  const spo2Norm = (v) => (v <= 1.5 ? v * 100 : v);
+  const noturno = (t) => t.getHours() >= 22 || t.getHours() < 8;
+  const spo2 = serieDia(by.spo2, { chave: noiteDe }, spo2Norm, noturno);
+  const fcrep = serieDia(by.fc_repouso, { f: "last" });
+  const temp = serieDia(by.temperatura, { chave: noiteDe });
+  const vo2 = serieDia(by.vo2, { f: "last" });
+  const passos = serieDia(by.passos, { f: "sum" });
+  const energia = serieDia(by.energia, { f: "sum" });
+  const treinos = (by.exercicios || []).map((r) => {
+    const a = new Date(r.inicio), b = r.fim ? new Date(r.fim) : null, txt = String(r.valor || "");
+    const kc = txt.replace(",", ".").match(/(\d+(?:\.\d+)?)\s*kcal/i), km = txt.replace(",", ".").match(/(\d+(?:\.\d+)?)\s*km/i);
+    const tipo = txt.split(/\s*[·;|]\s*|\s+-\s+/)[0].trim() || "Exercício";
+    return { d: dkey(a), ini: a, min: b ? Math.max(0, (b - a) / 6e4) : null, tipo, kcal: kc ? Number(kc[1]) : null, km: km ? Number(km[1]) : null };
+  }).filter((x) => x.min == null || x.min < 600).sort((a, b) => a.ini - b.ini);
+
+  return { noites, leituras, spo2, fcrep, temp, vo2, passos, energia, treinos, tipos: Object.keys(by) };
+}
+
+/* ---------------- pressao: Diretriz Brasileira de Hipertensao 2025 ---------------- */
+function classePA(s, d) {
+  if (s == null || d == null) return null;
+  if (s >= 180 || d >= 110) return { n: "HA estágio 3", c: "bad" };
+  if (s >= 160 || d >= 100) return { n: "HA estágio 2", c: "bad" };
+  if (s >= 140 || d >= 90) return { n: "HA estágio 1", c: "bad" };
+  if (s >= 120 || d >= 80) return { n: "Pré-hipertensão", c: "warn" };
+  return { n: "Normal", c: "ok" };
+}
+function resumoPA(leit, dias) {
+  const desde = addDias(hojeLocal(), -dias + 1), L = leit.filter((x) => x.d >= desde);
+  if (!L.length) return null;
+  return { n: L.length, sis: med(L.map((x) => x.sis)), dia: med(L.map((x) => x.dia)) };
+}
+
+/* ---------------- estado de saude (como o Health Status) ---------------- */
+function avaliarSinal(serie, chaveAlvo, minAbs, campo) {
+  campo = campo || "v";
+  const alvo = serie.find((x) => x.d === chaveAlvo); if (!alvo) return null;
+  const base = serie.filter((x) => x.d < chaveAlvo && x.d >= addDias(chaveAlvo, -30)).map((x) => x[campo]);
+  const fx = faixa(base, minAbs), v = alvo[campo];
+  let st = "none", txt = "sem base ainda";
+  if (fx) { if (v > fx.hi) { st = "warn"; txt = "acima do normal"; } else if (v < fx.lo) { st = "warn"; txt = "abaixo do normal"; } else { st = "ok"; txt = "no seu normal"; } }
+  return { v, fx, st, txt, base: base.length };
+}
+function estado() {
+  if (!D) return null;
+  const hoje = hojeLocal(), ontem = addDias(hoje, -1);
+  const ultNoite = [...D.noites].reverse().find((n) => n.d === hoje || n.d === ontem);
+  const chave = ultNoite ? ultNoite.d : hoje;
+  const sinais = [];
+  if (ultNoite) {
+    const s = avaliarSinal(D.noites.map((n) => ({ d: n.d, v: n.total })), chave, 0.75);
+    if (s) sinais.push({ ...s, k: "sono", n: "Sono", v: fmtH(s.v), fx: s.fx && fmtH(s.fx.lo) + "–" + fmtH(s.fx.hi) });
+  }
+  const fcK = [...D.fcrep].reverse().find((x) => x.d === hoje || x.d === ontem);
+  if (fcK) { const s = avaliarSinal(D.fcrep, fcK.d, 3); if (s) sinais.push({ ...s, k: "fc", n: "FC de repouso", v: r0(s.v) + " bpm", fx: s.fx && r0(s.fx.lo) + "–" + r0(s.fx.hi) }); }
+  const spK = D.spo2.find((x) => x.d === chave);
+  if (spK) {
+    const s = avaliarSinal(D.spo2, chave, 1.5);
+    if (s) { if (spK.min < 90) { s.st = "warn"; s.txt = "mínima abaixo de 90%"; }
+      sinais.push({ ...s, k: "spo2", n: "Oxigênio noturno", v: r0(s.v) + "%", fx: (s.fx ? r0(s.fx.lo) + "–" + r0(s.fx.hi) + "% · " : "") + "mín " + r0(spK.min) + "%" }); }
+  }
+  const tK = D.temp.find((x) => x.d === chave);
+  if (tK) { const s = avaliarSinal(D.temp, chave, 0.4); if (s) sinais.push({ ...s, k: "temp", n: "Temperatura", v: f1(s.v) + "°", fx: s.fx && f1(s.fx.lo) + "–" + f1(s.fx.hi) + "°" }); }
+  const pa7 = resumoPA(D.leituras, 7);
+  if (pa7) {
+    const c = classePA(pa7.sis, pa7.dia); let st = c.c, txt = c.n;
+    if (pa7.sis >= 130 || pa7.dia >= 80) { st = "bad"; txt = "acima da meta domiciliar"; }
+    sinais.push({ k: "pa", n: "Pressão (7 dias)", curto: "pressão", v: r0(pa7.sis) + "/" + r0(pa7.dia), fx: pa7.n + " leituras · meta < 130/80", rot: "referência: ", st, txt });
+  }
+  const cxNoite = ctxTxt(addDias(chave, -1));
+  return { chave, ultNoite, sinais, cxNoite };
+}
+
+/* ---------------- carga de dados ---------------- */
+async function carregarAmostras() {
+  const desde = new Date(Date.now() - 200 * 864e5).toISOString();
+  let out = [], from = 0;
+  for (;;) {
+    const { data, error } = await sb.from("huawei_amostras").select("tipo,inicio,fim,valor,valor_num")
+      .gte("inicio", desde).order("inicio", { ascending: true }).range(from, from + 999);
+    if (error) throw error;
+    out = out.concat(data || []);
+    if (!data || data.length < 1000 || out.length >= 40000) break;
+    from += 1000;
+  }
+  return out;
+}
+async function carregarContexto() {
+  try {
+    const { data, error } = await sb.from("huawei_contexto").select("dia,tags,nota").gte("dia", addDias(hojeLocal(), -200));
+    if (error) throw error;
+    CTX = new Map((data || []).map((r) => [r.dia, { tags: r.tags || [], nota: r.nota || "" }])); CTX_OK = true;
+  } catch (e) { console.error("contexto indisponivel:", e); CTX = new Map(); CTX_OK = false; }
+}
+async function carregarTudo() {
+  $("syncTxt").textContent = "Carregando…";
+  try {
+    const [rows, env] = await Promise.all([
+      carregarAmostras(),
+      sb.from("huawei_envios").select("recebido_em,linhas_ok,linhas_erro").order("recebido_em", { ascending: false }).limit(1)
+    ]);
+    ROWS = rows; ULT_ENVIO = env.data && env.data[0] ? env.data[0] : null;
+  } catch (e) { console.error(e); $("syncTxt").textContent = "Não consegui ler os dados: " + (e.message || e); return; }
+  await carregarContexto();
+  D = derivar(ROWS);
+  renderHoje(); renderContexto();
+  try { await renderAvaliacao(); } catch (e) { console.error(e); }
+  try { await carregarConversa(); } catch (e) { console.error(e); }
+}
+
+/* ---------------- tela Hoje ---------------- */
+function destroyCharts() { charts.forEach((c) => c.destroy()); charts = []; }
+const ACC = "#2dd4bf", BLUE = "#60a5fa", PURPLE = "#a78bfa", AMBER = "#fbbf24", PINK = "#f472b6", GRAY = "rgba(255,255,255,.18)";
+const noX = { grid: { display: false }, border: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 7 } };
+const softY = { grid: { color: "rgba(255,255,255,.05)" }, border: { display: false }, ticks: { maxTicksLimit: 5 } };
+const leg = { legend: { display: true, labels: { boxWidth: 8, boxHeight: 8, usePointStyle: true, padding: 12 } } };
+function chart(canvas, cfg) { if (!window.Chart || !canvas) return; cfg.options = cfg.options || {}; cfg.options.responsive = true; cfg.options.maintainAspectRatio = false; charts.push(new Chart(canvas, cfg)); }
+function chartCard(cont, titulo, cfg) {
+  if (!window.Chart) return;
+  const lbl = el("div", "seclbl"); lbl.appendChild(el("span", null, titulo));
+  const card = el("div", "card"); const box = el("div", "chartbox"); const cv = document.createElement("canvas");
+  cv.setAttribute("aria-label", titulo); box.appendChild(cv); card.appendChild(box); cont.append(lbl, card); chart(cv, cfg);
+}
+const naJanela = (arr) => { const desde = addDias(hojeLocal(), -PER + 1); return arr.filter((x) => x.d >= desde); };
+
+function renderSync() {
+  const dot = document.querySelector("#sync .dot");
+  if (!ULT_ENVIO) { dot.className = "dot bad"; $("syncTxt").textContent = "Nenhum envio do iPhone ainda. Rode o atalho para começar."; return; }
+  const t = new Date(ULT_ENVIO.recebido_em), h = (Date.now() - t) / 36e5;
+  const quando = h < 1 ? "há menos de 1 hora" : h < 24 ? "há " + Math.floor(h) + " h" : "há " + Math.floor(h / 24) + " dia(s)";
+  dot.className = "dot " + (h > 36 ? "bad" : h > 20 ? "warn" : "ok");
+  $("syncTxt").textContent = "Último envio do iPhone " + quando + " (" + curto(dkey(t)) + " " + hhmm(t) + ")" +
+    (ULT_ENVIO.linhas_erro ? " · " + ULT_ENVIO.linhas_erro + " linha(s) com erro" : "") + (h > 36 ? " · abra o Huawei Health para enviar" : "");
+}
+
+function renderEstado() {
+  const E = estado(), box = $("sinais"); box.replaceChildren();
+  if (!E || !E.sinais.length) { $("estadoT").textContent = "Aguardando dados"; $("estadoD").textContent = "Assim que o atalho enviar sono, pressão e sinais noturnos, a comparação com o seu normal aparece aqui."; return; }
+  const ruins = E.sinais.filter((s) => s.st === "bad"), fora = E.sinais.filter((s) => s.st === "warn"), base = E.sinais.filter((s) => s.st !== "none");
+  let t, d;
+  if (ruins.length) { t = "Atenção: " + ruins.map((s) => s.curto || s.n.toLowerCase()).join(", "); d = "Veja o detalhe abaixo e a avaliação da junta."; }
+  else if (fora.length) { t = fora.length + " de " + base.length + " sinais fora do normal"; d = "Um dia isolado fora da faixa costuma não significar nada; vários seguidos merecem atenção."; }
+  else if (base.length) { t = "Tudo no seu normal"; d = "Os sinais da última noite estão dentro da sua faixa pessoal dos últimos 30 dias."; }
+  else { t = "Montando o seu normal"; d = "A faixa pessoal aparece depois de uns 10 dias de dados."; }
+  if (E.cxNoite && (fora.length || ruins.length)) d = "Noite afetada por: " + E.cxNoite + ". Queda esperada, não tendência.";
+  $("estadoT").textContent = t; $("estadoD").textContent = d;
+  for (const s of E.sinais) {
+    const row = el("div", "sig");
+    row.append(el("div", "sig-n", s.n), el("div", "sig-v", s.v), el("span", "tag " + s.st, s.txt), el("div", "sig-r", s.fx ? (s.rot || "seu normal: ") + s.fx : "faixa pessoal: dados insuficientes"));
+    box.appendChild(row);
+  }
+}
+
+function renderPA() {
+  const box = $("bpResumo"); box.replaceChildren();
+  const L = naJanela(D.leituras);
+  if (!D.leituras.length) { box.appendChild(el("p", "dim", "Nenhuma leitura de pressão recebida ainda. Inclua os tipos Pressão Arterial Sistólica e Diastólica no atalho.")); return; }
+  const ult = D.leituras[D.leituras.length - 1], c = classePA(ult.sis, ult.dia);
+  const top = el("div"); const big = el("div", "bp-big", r0(ult.sis) + "/" + r0(ult.dia)); big.appendChild(el("small", null, "mmHg"));
+  top.append(el("div", "kpi-l", "Última leitura · " + rotDia(ult.d) + " " + hhmm(ult.t)), big);
+  const tg = el("span", "tag " + c.c, c.n); tg.style.display = "inline-block"; tg.style.marginTop = "6px"; top.appendChild(tg);
+  box.appendChild(top);
+  const p7 = resumoPA(D.leituras, 7), p30 = resumoPA(D.leituras, 30);
+  const k = el("div", "kpis"); k.style.marginTop = "14px";
+  [["Mediana 7 dias", p7], ["Mediana 30 dias", p30]].forEach(([l, p]) => {
+    const c2 = el("div", "kpi"); c2.appendChild(el("div", "kpi-l", l));
+    c2.appendChild(el("div", "kpi-v", p ? r0(p.sis) + "/" + r0(p.dia) : "–"));
+    c2.appendChild(el("div", "kpi-s", p ? p.n + " leituras · " + classePA(p.sis, p.dia).n : "sem leituras")); k.appendChild(c2);
+  });
+  box.appendChild(k);
+  const altas = L.filter((x) => x.sis >= 180 || x.dia >= 110);
+  if (altas.length) box.appendChild(el("div", "alert bad", altas.length + " leitura(s) muito alta(s) no período (≥180/110). Repita em repouso, sentado, com o braço apoiado. Com dor no peito, falta de ar, fraqueza ou dormência, alteração da fala ou visão, ou dor de cabeça forte, procure atendimento imediato."));
+  else if (p7 && (p7.sis >= 130 || p7.dia >= 80)) box.appendChild(el("div", "alert warn", "A mediana da semana está acima de 130/80, o limite da diretriz para medidas fora do consultório. Vale confirmar com aparelho de braço e levar ao seu médico."));
+  if (L.length) chart($("cBP"), { type: "line", data: { labels: L.map((x) => curto(x.d) + " " + hhmm(x.t)), datasets: [
+    { label: "Sistólica", data: L.map((x) => x.sis), borderColor: PINK, backgroundColor: PINK, tension: .3, pointRadius: 3, borderWidth: 2 },
+    { label: "Diastólica", data: L.map((x) => x.dia), borderColor: BLUE, backgroundColor: BLUE, tension: .3, pointRadius: 3, borderWidth: 2 },
+    { label: "130", data: L.map(() => 130), borderColor: "rgba(244,114,182,.35)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 },
+    { label: "80", data: L.map(() => 80), borderColor: "rgba(96,165,250,.35)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 }] },
+    options: { plugins: { legend: { display: true, labels: { boxWidth: 8, boxHeight: 8, usePointStyle: true, filter: (i) => i.text !== "130" && i.text !== "80" } } }, scales: { x: noX, y: softY } } });
+}
+
+function renderSono() {
+  const box = $("sonoResumo"); box.replaceChildren();
+  const N = naJanela(D.noites);
+  if (!D.noites.length) { box.appendChild(el("p", "dim", "Nenhuma noite recebida ainda.")); return; }
+  const u = D.noites[D.noites.length - 1];
+  box.appendChild(el("div", "kpi-l", "Última noite · " + rotDia(u.d) + " · " + hhmm(u.ini) + "–" + hhmm(u.fim)));
+  const big = el("div", "bp-big", fmtH(u.total)); if (u.efic != null) big.appendChild(el("small", null, "eficiência " + Math.round(u.efic * 100) + "%")); box.appendChild(big);
+  const tot = u.deep + u.core + u.rem + u.unspec + u.awake || 1, hyp = el("div", "hyp");
+  [["deep", PURPLE], ["core", ACC], ["rem", BLUE], ["unspec", "#5eead4"], ["awake", GRAY]].forEach(([k, c]) => { if (u[k] > 0) { const i = document.createElement("i"); i.style.width = (100 * u[k] / tot) + "%"; i.style.background = c; hyp.appendChild(i); } });
+  box.appendChild(hyp);
+  const lg = el("div", "leg");
+  [["Profundo", PURPLE, u.deep], ["Essencial", ACC, u.core], ["REM", BLUE, u.rem], ["Acordado", GRAY, u.awake]].forEach(([n, c, h]) => { const s = el("span"); const b = el("b"); b.style.background = c; s.append(b, document.createTextNode(n + " " + fmtH(h))); lg.appendChild(s); });
+  box.appendChild(lg);
+  const mt = med(N.map((n) => n.total)), md = med(N.map((n) => n.deep)), mr = med(N.map((n) => n.rem));
+  box.appendChild(el("p", "dim", "Mediana em " + PER + " dias: " + fmtH(mt) + " por noite · profundo " + fmtH(md) + " · REM " + fmtH(mr) + " · " + N.length + " noites registradas."));
+  const cx = ctxTxt(addDias(u.d, -1)); if (cx) box.appendChild(el("p", "dim", "Véspera: " + cx));
+  if (N.length) chart($("cSono"), { type: "bar", data: { labels: N.map((n) => curto(n.d)), datasets: [
+    { label: "Profundo", data: N.map((n) => r1(n.deep)), backgroundColor: PURPLE, stack: "s", borderRadius: 3 },
+    { label: "Essencial", data: N.map((n) => r1(n.core + n.unspec)), backgroundColor: ACC, stack: "s", borderRadius: 3 },
+    { label: "REM", data: N.map((n) => r1(n.rem)), backgroundColor: BLUE, stack: "s", borderRadius: 3 }] },
+    options: { plugins: leg, scales: { x: { ...noX, stacked: true }, y: { ...softY, stacked: true, beginAtZero: true } } } });
+}
+
+function renderSinais() {
+  const k = $("kpis"); k.replaceChildren();
+  const kpi = (l, v, u, s) => { const c = el("div", "kpi"); c.appendChild(el("div", "kpi-l", l)); const vv = el("div", "kpi-v", v == null ? "–" : String(v)); if (v != null && u) vv.appendChild(el("small", null, u)); c.append(vv, el("div", "kpi-s", s || "")); k.appendChild(c); };
+  const W = (a) => naJanela(a);
+  kpi("FC de repouso", r0(med(W(D.fcrep).map((x) => x.v))), "bpm", "mediana " + PER + " dias");
+  kpi("Oxigênio noturno", r0(med(W(D.spo2).map((x) => x.v))), "%", D.spo2.length ? "mín. no período " + r0(Math.min(...W(D.spo2).map((x) => x.min).concat([100]))) + "%" : "sem dados");
+  kpi("Temperatura", D.temp.length ? f1(med(W(D.temp).map((x) => x.v))) : null, "°C", "mediana noturna");
+  kpi("VO2máx", D.vo2.length ? f1(D.vo2[D.vo2.length - 1].v) : null, "", D.vo2.length ? "em " + curto(D.vo2[D.vo2.length - 1].d) : "sem dados");
+  const F = W(D.fcrep);
+  if (F.length) {
+    const fx = faixa(D.fcrep.filter((x) => x.d >= addDias(hojeLocal(), -45)).map((x) => x.v), 3);
+    const ds = [{ label: "FC de repouso", data: F.map((x) => x.v), borderColor: ACC, backgroundColor: ACC, tension: .35, pointRadius: 2, borderWidth: 2.4 }];
+    if (fx) ds.push({ label: "seu normal", data: F.map(() => r1(fx.hi)), borderColor: "rgba(45,212,191,.0)", backgroundColor: "rgba(45,212,191,.10)", pointRadius: 0, fill: "+1" },
+      { label: "lo", data: F.map(() => r1(fx.lo)), borderColor: "rgba(45,212,191,0)", pointRadius: 0, fill: false });
+    chart($("cFC"), { type: "line", data: { labels: F.map((x) => curto(x.d)), datasets: ds },
+      options: { plugins: { legend: { display: true, labels: { boxWidth: 8, boxHeight: 8, usePointStyle: true, filter: (i) => i.text !== "lo" } } }, scales: { x: noX, y: softY } } });
+  }
+  const mc = $("maisCharts"); mc.replaceChildren();
+  const S = W(D.spo2);
+  if (S.length) chartCard(mc, "Oxigênio no sangue à noite", { type: "line", data: { labels: S.map((x) => curto(x.d)), datasets: [
+    { label: "Mediana", data: S.map((x) => r1(x.v)), borderColor: ACC, backgroundColor: ACC, tension: .3, pointRadius: 2 },
+    { label: "Mínima", data: S.map((x) => r1(x.min)), borderColor: PINK, backgroundColor: PINK, tension: .3, pointRadius: 2, borderDash: [4, 4] }] },
+    options: { plugins: leg, scales: { x: noX, y: { ...softY, suggestedMin: 85, suggestedMax: 100 } } } });
+  const T = W(D.temp), tb = med(D.temp.filter((x) => x.d >= addDias(hojeLocal(), -30)).map((x) => x.v));
+  if (T.length && tb != null) chartCard(mc, "Temperatura: desvio do seu normal (°C)", { type: "bar", data: { labels: T.map((x) => curto(x.d)), datasets: [
+    { label: "desvio", data: T.map((x) => r1(x.v - tb)), backgroundColor: T.map((x) => (Math.abs(x.v - tb) >= 0.4 ? AMBER : "rgba(45,212,191,.6)")), borderRadius: 4 }] },
+    options: { plugins: { legend: { display: false } }, scales: { x: noX, y: softY } } });
+}
+
+function semanaDe(iso) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dkey(d); }
+function renderTreino() {
+  const box = $("treinoResumo"); box.replaceChildren();
+  const T = naJanela(D.treinos), P = naJanela(D.passos), E = naJanela(D.energia);
+  const k = el("div", "kpis");
+  const kpi = (l, v, s) => { const c = el("div", "kpi"); c.append(el("div", "kpi-l", l), el("div", "kpi-v", v), el("div", "kpi-s", s)); k.appendChild(c); };
+  const minTot = T.reduce((a, x) => a + (x.min || 0), 0);
+  kpi("Exercícios", T.length ? String(T.length) : "–", T.length ? Math.round(minTot) + " min em " + PER + " dias" : "nenhum recebido");
+  kpi("Passos/dia", P.length ? String(Math.round(med(P.map((x) => x.v)))) : "–", "mediana " + PER + " dias");
+  box.appendChild(k);
+  if (E.length) box.appendChild(el("p", "dim", "Energia ativa: mediana de " + Math.round(med(E.map((x) => x.v))) + " kcal por dia."));
+  if (T.length) {
+    const ul = el("div"); ul.style.marginTop = "10px";
+    T.slice(-6).reverse().forEach((x) => ul.appendChild(el("div", "dim", rotDia(x.d) + " · " + x.tipo + (x.min ? " · " + Math.round(x.min) + " min" : "") + (x.kcal ? " · " + Math.round(x.kcal) + " kcal" : "") + (x.km ? " · " + f1(x.km) + " km" : ""))));
+    box.appendChild(ul);
+  }
+  // efeito do treino na noite seguinte (so com dados suficientes)
+  const diasTreino = new Set(D.treinos.map((x) => x.d)), apos = [], sem = [];
+  for (const n of D.noites) (diasTreino.has(addDias(n.d, -1)) ? apos : sem).push(n.total);
+  if (apos.length >= 5 && sem.length >= 5) box.appendChild(el("p", "dim", "Noites depois de treinar: " + fmtH(med(apos)) + " de sono (" + apos.length + " noites) vs. " + fmtH(med(sem)) + " sem treino na véspera (" + sem.length + ")."));
+  // minutos por semana (8 semanas)
+  const semanas = []; for (let i = 7; i >= 0; i--) semanas.push(semanaDe(addDias(hojeLocal(), -7 * i)));
+  const mins = semanas.map((s) => Math.round(D.treinos.filter((x) => semanaDe(x.d) === s).reduce((a, x) => a + (x.min || 0), 0)));
+  if (D.treinos.length) chart($("cTreino"), { type: "bar", data: { labels: semanas.map((s) => "sem " + curto(s)), datasets: [
+    { label: "Minutos", data: mins, backgroundColor: mins.map((m) => (m >= 150 ? ACC : "rgba(45,212,191,.45)")), borderRadius: 5 },
+    { type: "line", label: "OMS 150", data: semanas.map(() => 150), borderColor: "rgba(251,191,36,.6)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 }] },
+    options: { plugins: { legend: { display: false } }, scales: { x: noX, y: { ...softY, beginAtZero: true } } } });
+  else $("cTreino").parentElement.classList.add("hide");
+}
+
+const ESPERADOS = [
+  { k: "sono", n: "Sono", tipo: "Análise do Sono" },
+  { k: "pressao_sis", n: "Pressão sistólica", tipo: "Pressão Arterial Sistólica" },
+  { k: "pressao_dia", n: "Pressão diastólica", tipo: "Pressão Arterial Diastólica" },
+  { k: "fc_repouso", n: "FC de repouso", tipo: "Frequência Cardíaca em Repouso" },
+  { k: "spo2", n: "Oxigênio no sangue", tipo: "Oxigênio no Sangue" },
+  { k: "temperatura", n: "Temperatura", tipo: "Temperatura Corporal" },
+  { k: "vo2", n: "VO2máx", tipo: "VO2 Máx. (Preparo Cardiovascular)" },
+  { k: "passos", n: "Passos", tipo: "Passos, agrupado por Dia" },
+  { k: "energia", n: "Energia ativa", tipo: "Energia Ativa, agrupado por Dia" },
+  { k: "exercicios", n: "Exercícios", tipo: "Exercícios (treinos)" }
+];
+function renderFaltando() {
+  const box = $("faltando"); box.replaceChildren();
+  const falta = ESPERADOS.filter((e) => !D.tipos.includes(e.k));
+  if (!falta.length) return;
+  const lbl = el("div", "seclbl"); lbl.appendChild(el("span", null, "Dados que ainda não chegam"));
+  const card = el("div", "card"); card.appendChild(el("p", "miss", "Para a junta enxergar estes sinais, inclua no atalho um bloco para cada tipo (campo do envio entre parênteses):"));
+  falta.forEach((e) => { const p = el("div", "miss"); p.append(document.createTextNode("• " + e.tipo + " (")); p.appendChild(el("code", null, e.k)); p.append(document.createTextNode(")")); card.appendChild(p); });
+  box.append(lbl, card);
+}
+
+function renderHoje() {
+  destroyCharts(); $("cTreino").parentElement.classList.remove("hide");
+  for (const f of [renderSync, renderEstado, renderPA, renderSono, renderSinais, renderTreino, renderFaltando]) {
+    try { f(); } catch (e) { console.error("falha ao desenhar " + f.name + ":", e); }
+  }
+}
+
+/* ---------------- contexto (UI) ---------------- */
+async function salvarContexto(dia) {
+  const c = CTX.get(dia) || { tags: [], nota: "" }, m = $("ctxMsg");
+  try {
+    let r;
+    if (!c.tags.length && !c.nota) { r = await sb.from("huawei_contexto").delete().eq("user_id", UID).eq("dia", dia); CTX.delete(dia); }
+    else r = await sb.from("huawei_contexto").upsert({ user_id: UID, dia, tags: c.tags, nota: c.nota || null, atualizado_em: new Date().toISOString() });
+    if (r.error) throw r.error;
+    m.textContent = "Salvo."; renderEstado();
+  } catch (e) { console.error(e); m.textContent = "Não consegui salvar: " + (e.message || e); }
+}
+function renderContexto() {
+  if (!CTX_DIA) CTX_DIA = hojeLocal();
+  $("ctxDia").textContent = rotDia(CTX_DIA);
+  $("ctxNext").disabled = CTX_DIA >= hojeLocal();
+  const c = CTX.get(CTX_DIA) || { tags: [], nota: "" }, box = $("ctxChips"); box.replaceChildren();
+  CTX_TAGS.forEach((t) => {
+    const on = c.tags.includes(t.k), b = el("button", "chip" + (on ? " on" : ""), t.l);
+    b.type = "button"; b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.onclick = () => { const cur = CTX.get(CTX_DIA) || { tags: [], nota: "" }; const tags = cur.tags.includes(t.k) ? cur.tags.filter((x) => x !== t.k) : [...cur.tags, t.k]; CTX.set(CTX_DIA, { tags, nota: cur.nota }); renderContexto(); salvarContexto(CTX_DIA); };
+    box.appendChild(b);
+  });
+  $("ctxNota").value = c.nota || "";
+  $("ctxMsg").textContent = CTX_OK ? "" : "Contexto indisponível no momento.";
+}
+
+/* ---------------- junta (IA) ---------------- */
+const SYSTEM = `Voce e uma JUNTA DE SAUDE que acompanha UM paciente adulto, ativo, de forma proxima e continua. Os dados vem do relogio Huawei Watch D2 (que mede pressao arterial no pulso com manguito) via Apple Saude. A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO, FISIOLOGISTA (recuperacao: FC de repouso, oxigenacao noturna, temperatura, VO2max) e TREINADOR/EDUCADOR FISICO, que avalia o treino SOB A OTICA DA SAUDE: o treino esta ajudando ou atrapalhando pressao, sono e recuperacao? volume e intensidade estao adequados para o momento?
+SAUDE VEM PRIMEIRO: o treino e avaliado e ajustado em funcao dos sinais de saude, nunca o contrario.
+A junta DELIBERA e escreve UM parecer unico e coeso, nao pareceres separados. Cada secao e conduzida pela lente do especialista mais competente nela. Quando especialistas DIVERGIREM de verdade, explicite em 1 frase e de o consenso ('o treinador propunha X; o cardiologista ponderou Y; consenso: Z'). Nao invente divergencia.
+Jeito: portugues do Brasil, caloroso, direto, especifico e acionavel; honesto; usa so os DADOS fornecidos; da continuidade aos pareceres anteriores sem repeti-los; se faltar dado, diga em 1 linha o que incluir no atalho.
+PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana, tendencia e leituras isoladas muito altas.
+SINAIS DE ALERTA (sempre que aparecerem nos dados): leitura >=180 e/ou >=110 -> repetir em repouso; com dor no peito, falta de ar, fraqueza ou dormencia, alteracao da fala ou visao, ou dor de cabeca forte -> atendimento imediato. Oxigenio noturno com minimas repetidamente abaixo de 90% -> conversar com o medico sobre avaliacao de apneia do sono.
+SEGURANCA: a junta nao substitui consulta; nao diagnostica doencas, nao prescreve nem altera remedios.
+ESTATISTICA ROBUSTA: use MEDIANAS e a faixa pessoal (mediana +- desvio robusto dos ultimos 30 dias). Um dia isolado fora da faixa e evento pontual, nao tendencia; tendencia exige varios dias seguidos.
+CONTEXTO DE VIDA: o paciente viaja muito, faz voos noturnos e jantares de negocios com alcool as vezes. Dias marcados em CONTEXTO explicam a noite seguinte: cite em 1 linha, nao trate como tendencia e nao piore o veredito so por eles. Nunca moralize sobre alcool; pode dar 1 dica pratica de mitigacao quando se repetir.
+FORMATO da avaliacao semanal (no maximo ~450 palavras, frases curtas, sem tabelas, cada numero uma unica vez):
+VEREDITO DA JUNTA em 1 linha: VERDE (saude em dia), AMARELO (atencao/ajustar) ou VERMELHO (procurar o medico/priorizar recuperacao) + 1 frase com o porque.
+1. Pressao e coracao (cardiologista) 2. Sono (especialista do sono) 3. Recuperacao e sinais noturnos (fisiologista) 4. Treino pela otica da saude (treinador: volume e intensidade da semana, efeito nos sinais, ajuste recomendado) 5. Plano da semana (consenso: 3 a 5 acoes concretas, saude e treino, em lista). Acrescente 'Quando procurar o medico' (1-2 linhas) SOMENTE se houver motivo nos dados.`;
+
+function digest() {
+  if (!D) return "Sem dados ainda.";
+  const L = [], hoje = hojeLocal(), desde14 = addDias(hoje, -13), desde30 = addDias(hoje, -29);
+  const E = estado();
+  L.push(`HOJE: ${hoje} (${diaSem(hoje)}). Ultimo envio do iPhone: ${ULT_ENVIO ? ULT_ENVIO.recebido_em : "nenhum"}.`);
+  if (E && E.sinais.length) {
+    L.push(`ESTADO DA ULTIMA NOITE (${E.chave}) vs faixa pessoal de 30 dias:`);
+    E.sinais.forEach((s) => L.push(`  ${s.n}: ${s.v} -> ${s.txt}${s.fx ? " (normal/ref: " + s.fx + ")" : ""}`));
+    if (E.cxNoite) L.push(`  Vespera tinha contexto: ${E.cxNoite}`);
+  }
+  const P = D.leituras.filter((x) => x.d >= desde30);
+  if (P.length) {
+    const p7 = resumoPA(D.leituras, 7), p30 = resumoPA(D.leituras, 30);
+    L.push(`PRESSAO ARTERIAL: mediana 7d ${p7 ? r0(p7.sis) + "/" + r0(p7.dia) + " (" + p7.n + " leituras)" : "-"}; mediana 30d ${p30 ? r0(p30.sis) + "/" + r0(p30.dia) + " (" + p30.n + ")" : "-"}.`);
+    L.push("  Leituras (30 dias, mais recentes por ultimo):");
+    P.slice(-25).forEach((x) => L.push(`  ${x.d} ${hhmm(x.t)}: ${r0(x.sis)}/${r0(x.dia)} [${classePA(x.sis, x.dia).n}]${ctxTxt(x.d) ? " ctx: " + ctxTxt(x.d) : ""}`));
+  } else L.push("PRESSAO ARTERIAL: nenhuma leitura recebida.");
+  const N = D.noites.filter((n) => n.d >= desde14);
+  if (N.length) {
+    L.push("SONO por noite (data = manha em que acordou; 14 dias):");
+    N.forEach((n) => L.push(`  ${n.d} (${diaSem(n.d)}): total ${fmtH(n.total)}, profundo ${fmtH(n.deep)}, REM ${fmtH(n.rem)}, essencial ${fmtH(n.core + n.unspec)}, acordado ${fmtH(n.awake)}, ${hhmm(n.ini)}-${hhmm(n.fim)}${n.efic != null ? ", eficiencia " + Math.round(n.efic * 100) + "%" : ""}${ctxTxt(addDias(n.d, -1)) ? " | vespera: " + ctxTxt(addDias(n.d, -1)) : ""}`));
+    const N30 = D.noites.filter((n) => n.d >= desde30);
+    L.push(`  Mediana 30 noites: total ${fmtH(med(N30.map((n) => n.total)))}, profundo ${fmtH(med(N30.map((n) => n.deep)))}, REM ${fmtH(med(N30.map((n) => n.rem)))}.`);
+  } else L.push("SONO: nenhuma noite recebida.");
+  const serie = (nome, arr, f, un) => { const A = arr.filter((x) => x.d >= desde14); if (A.length) L.push(`${nome} (14 dias): ` + A.map((x) => `${curto(x.d)} ${f(x)}${un}`).join(", ")); else L.push(`${nome}: sem dados.`); };
+  serie("FC DE REPOUSO", D.fcrep, (x) => r0(x.v), " bpm");
+  serie("OXIGENIO NOTURNO (mediana/minima)", D.spo2, (x) => r0(x.v) + "/" + r0(x.min), "%");
+  serie("TEMPERATURA NOTURNA", D.temp, (x) => r1(x.v), "C");
+  if (D.vo2.length) L.push(`VO2MAX: ultimo ${r1(D.vo2[D.vo2.length - 1].v)} em ${D.vo2[D.vo2.length - 1].d}` + (D.vo2.length > 1 ? `; 90 dias antes: ${r1((D.vo2.find((x) => x.d >= addDias(hoje, -90)) || D.vo2[0]).v)}` : ""));
+  serie("PASSOS/DIA", D.passos, (x) => Math.round(x.v), "");
+  serie("ENERGIA ATIVA/DIA", D.energia, (x) => Math.round(x.v), " kcal");
+  const T = D.treinos.filter((x) => x.d >= desde14);
+  if (T.length) { L.push("EXERCICIOS (14 dias):"); T.forEach((x) => L.push(`  ${x.d} ${hhmm(x.ini)} ${x.tipo}${x.min ? " " + Math.round(x.min) + "min" : ""}${x.kcal ? " " + Math.round(x.kcal) + "kcal" : ""}${x.km ? " " + x.km + "km" : ""}`)); }
+  else L.push("EXERCICIOS: nenhum recebido no periodo.");
+  const sem = []; for (let i = 7; i >= 0; i--) { const s = semanaDe(addDias(hoje, -7 * i)); sem.push(`${curto(s)} ${Math.round(D.treinos.filter((x) => semanaDe(x.d) === s).reduce((a, x) => a + (x.min || 0), 0))}min`); }
+  if (D.treinos.length) L.push("MINUTOS DE EXERCICIO POR SEMANA (8 semanas; ref. OMS 150-300): " + sem.join(", "));
+  const diasTreino = new Set(D.treinos.map((x) => x.d)), apos = [], semT = [], fcA = [], fcS = [];
+  for (const n of D.noites) (diasTreino.has(addDias(n.d, -1)) ? apos : semT).push(n.total);
+  for (const f of D.fcrep) (diasTreino.has(addDias(f.d, -1)) ? fcA : fcS).push(f.v);
+  if (apos.length >= 5 && semT.length >= 5) L.push(`RELACAO TREINO x NOITE (medianas): sono apos dia de treino ${fmtH(med(apos))} (${apos.length}) vs sem treino ${fmtH(med(semT))} (${semT.length}).`);
+  if (fcA.length >= 5 && fcS.length >= 5) L.push(`RELACAO TREINO x FC REPOUSO DO DIA SEGUINTE: ${r0(med(fcA))} (${fcA.length}) vs ${r0(med(fcS))} (${fcS.length}).`);
+  const meses = [...new Set(D.noites.map((n) => n.d.slice(0, 7)).concat(D.leituras.map((x) => x.d.slice(0, 7))))].sort().slice(-4);
+  if (meses.length > 1) {
+    L.push("MES A MES (medianas; o mes atual e parcial):");
+    meses.forEach((m) => { const pa = D.leituras.filter((x) => x.d.startsWith(m)); L.push(`  ${m}: sono ${fmtH(med(D.noites.filter((n) => n.d.startsWith(m)).map((n) => n.total)))}, FC rep ${r0(med(D.fcrep.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, PA ${pa.length ? r0(med(pa.map((x) => x.sis))) + "/" + r0(med(pa.map((x) => x.dia))) : "-"}, SpO2 ${r0(med(D.spo2.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, exercicio ${Math.round(D.treinos.filter((x) => x.d.startsWith(m)).reduce((a, x) => a + (x.min || 0), 0))}min`); });
+  }
+  const cx = [...CTX.keys()].filter((d) => d >= desde30).sort();
+  if (cx.length) { L.push("CONTEXTO INFORMADO (dia em que ocorreu; efeito na noite seguinte):"); cx.forEach((d) => L.push(`  ${d} (${diaSem(d)}): ${ctxTxt(d)}`)); }
+  const falta = ESPERADOS.filter((e) => !D.tipos.includes(e.k)).map((e) => e.n);
+  if (falta.length) L.push("DADOS QUE AINDA NAO CHEGAM: " + falta.join(", ") + ".");
+  return L.join("\n");
+}
+
+function chaveIA() { try { return localStorage.getItem(KEYLS) || localStorage.getItem("coach_api_key") || ""; } catch (e) { return ""; } }
+async function callClaude(system, messages, maxTokens) {
+  const key = chaveIA();
+  if (!key) throw new Error("Configure a chave da IA em Ajustes.");
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", "anthropic-dangerous-direct-browser-access": "true" },
+    body: JSON.stringify({ model: CFG.MODEL, max_tokens: maxTokens || 1200, system, messages })
+  });
+  if (!res.ok) throw new Error("IA: " + res.status + " " + (await res.text()).slice(0, 200));
+  const j = await res.json();
+  return (j.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+}
+async function getHistorico() {
+  const { data } = await sb.from("huawei_avaliacoes").select("criado_em,texto").order("criado_em", { ascending: false }).limit(6);
+  return (data || []).reverse();
+}
+function contexto(hist) {
+  const h = (hist || []).map((x) => `--- ${(x.criado_em || "").slice(0, 10)} ---\n${x.texto}`).join("\n") || "Sem pareceres anteriores.";
+  return `${SYSTEM}\n\n=== DADOS ATUAIS ===\n${digest()}\n\n=== PARECERES ANTERIORES DA JUNTA ===\n${h}`;
+}
+async function gerarAvaliacao() {
+  const m = $("avalMsg"), b = $("gerarAval");
+  b.disabled = true; m.textContent = "A junta está avaliando… (cerca de 1 minuto)";
+  try {
+    const hist = await getHistorico();
+    const texto = await callClaude(contexto(hist), [{ role: "user", content: "A JUNTA deve fazer a AVALIACAO DESTA SEMANA, em parecer unico, seguindo A RISCA o formato das instrucoes: veredito em 1 linha e as 5 secoes, saude primeiro e o treino avaliado pela otica da saude. Cite so o que os dados sustentam." }], 1400);
+    const { error } = await sb.from("huawei_avaliacoes").insert({ user_id: UID, texto, resumo: { gerado_em: new Date().toISOString() } });
+    if (error) throw error;
+    m.textContent = ""; await renderAvaliacao();
+  } catch (e) { m.textContent = "Erro: " + e.message; }
+  finally { b.disabled = false; }
+}
+async function renderAvaliacao() {
+  const box = $("coachBox"); box.replaceChildren();
+  const hist = await getHistorico(), ult = hist[hist.length - 1];
+  if (!ult) { box.appendChild(el("div", "coach dim", "Ainda não há avaliação. Toque em \"Gerar avaliação\". A junta usa os dados que já chegaram; quanto mais dias, melhor a leitura.")); return; }
+  box.appendChild(el("p", "dim", "Gerada em " + rotDia(dkey(new Date(ult.criado_em))) + " " + hhmm(new Date(ult.criado_em))));
+  box.appendChild(el("div", "coach", ult.texto));
+}
+
+/* ---------------- chat ---------------- */
+function addMsg(role, txt) { const d = el("div", "msg " + (role === "user" ? "u" : "a"), txt); $("chat").appendChild(d); d.scrollIntoView({ block: "end" }); return d; }
+const SAUDACAO = "Olá! Aqui é a sua junta: cardiologista, especialista do sono, fisiologista e treinador. Pergunte sobre pressão, sono, recuperação ou se dá para treinar hoje.";
+async function carregarConversa() {
+  const chat = $("chat"); chat.replaceChildren();
+  let q = sb.from("huawei_conversas").select("role,content,criado_em").order("criado_em", { ascending: false }).limit(10);
+  const s = localStorage.getItem(KEYSINCE); if (s) q = q.gte("criado_em", s);
+  const { data } = await q; const msgs = (data || []).reverse();
+  if (!msgs.length) { addMsg("assistant", SAUDACAO); return; }
+  msgs.forEach((m) => addMsg(m.role, m.content));
+}
+async function enviarChat(texto) {
+  addMsg("user", texto); const pend = addMsg("assistant", "…");
+  try {
+    let q = sb.from("huawei_conversas").select("role,content").order("criado_em", { ascending: false }).limit(20);
+    const s = localStorage.getItem(KEYSINCE); if (s) q = q.gte("criado_em", s);
+    const { data } = await q;
+    const msgs = [...(data || []).reverse().map((c) => ({ role: c.role, content: c.content })), { role: "user", content: texto }];
+    const resp = await callClaude(contexto(await getHistorico()) + "\n\nNo CHAT responda de forma curta e direta (ate ~150 palavras), sem o formato da avaliacao semanal.", msgs, 900);
+    pend.textContent = resp;
+    await sb.from("huawei_conversas").insert([{ user_id: UID, role: "user", content: texto }, { user_id: UID, role: "assistant", content: resp }]);
+  } catch (e) { pend.textContent = "Erro: " + e.message; }
+}
+
+/* ---------------- navegacao, sessao e eventos ---------------- */
+function showTab(t) {
+  ["hoje", "avaliacao", "junta", "ajustes"].forEach((x) => $("t-" + x).classList.toggle("hide", x !== t));
+  document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+  $("scroll").scrollTop = 0;
+}
+async function entrar(session) {
+  if (ENTROU && UID === session.user.id) return;
+  ENTROU = true; UID = session.user.id; EMAIL = session.user.email;
+  $("login").classList.add("hide"); $("app").classList.remove("hide");
+  $("conta").textContent = "Conectado como " + EMAIL;
+  try { $("apikey").value = localStorage.getItem(KEYLS) || ""; } catch (e) {}
+  if (!localStorage.getItem(KEYLS) && localStorage.getItem("coach_api_key")) $("keyMsg").textContent = "Usando a chave do Garmin Coach deste aparelho. Você pode salvar outra aqui.";
+  await carregarTudo();
+}
+function mostrarLogin() { ENTROU = false; UID = null; $("app").classList.add("hide"); $("login").classList.remove("hide"); }
+
+$("entrar").onclick = async () => {
+  const email = $("email").value.trim().toLowerCase(), senha = $("senha").value;
+  if (!email || !senha) { $("loginMsg").textContent = "Preencha e-mail e senha."; return; }
+  $("entrar").disabled = true; $("loginMsg").textContent = "Entrando…";
+  const { data, error } = await sb.auth.signInWithPassword({ email, password: senha });
+  $("entrar").disabled = false;
+  if (error) { $("loginMsg").textContent = "Não consegui entrar: " + (/invalid/i.test(error.message) ? "e-mail ou senha incorretos." : error.message); return; }
+  $("senha").value = ""; $("loginMsg").textContent = ""; if (data.session) entrar(data.session);
+};
+$("senha").addEventListener("keydown", (e) => { if (e.key === "Enter") $("entrar").click(); });
+$("esqueci").onclick = async () => {
+  const email = $("email").value.trim().toLowerCase();
+  if (!email) { $("loginMsg").textContent = "Digite o seu e-mail acima e toque de novo em Esqueci a senha."; return; }
+  $("esqueci").disabled = true;
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+  $("esqueci").disabled = false;
+  $("loginMsg").textContent = error ? "Não consegui enviar: " + error.message : "Enviamos um link para " + email + ". Abra-o neste mesmo aparelho e defina a nova senha em Ajustes.";
+};
+$("salvarSenha").onclick = async () => {
+  const s1 = $("novaSenha").value;
+  if (s1.length < 8) { $("senhaMsg").textContent = "Use pelo menos 8 caracteres."; return; }
+  const { error } = await sb.auth.updateUser({ password: s1 });
+  $("novaSenha").value = "";
+  $("senhaMsg").textContent = error ? "Não consegui salvar: " + error.message : "Senha salva. Use-a para entrar no app instalado.";
+  if (!error) setTimeout(() => $("novaSenhaBox").classList.add("hide"), 4000);
+};
+$("sair").onclick = async () => { await sb.auth.signOut(); mostrarLogin(); };
+document.querySelector(".tabbar").onclick = (e) => { const b = e.target.closest("button"); if (b && b.dataset.t) showTab(b.dataset.t); };
+$("seg").onclick = (e) => { const p = e.target.dataset.p; if (!p) return; PER = +p; [...$("seg").children].forEach((x) => x.classList.toggle("on", x.dataset.p === p)); if (D) renderHoje(); };
+$("ctxPrev").onclick = () => { CTX_DIA = addDias(CTX_DIA || hojeLocal(), -1); renderContexto(); };
+$("ctxNext").onclick = () => { const h = hojeLocal(); CTX_DIA = addDias(CTX_DIA || h, 1); if (CTX_DIA > h) CTX_DIA = h; renderContexto(); };
+$("ctxNota").addEventListener("change", () => { const d = CTX_DIA || hojeLocal(), cur = CTX.get(d) || { tags: [], nota: "" }; CTX.set(d, { tags: cur.tags, nota: $("ctxNota").value.trim().slice(0, 200) }); salvarContexto(d); });
+$("gerarAval").onclick = gerarAvaliacao;
+$("enviar").onclick = () => { const t = $("q").value.trim(); if (!t) return; $("q").value = ""; enviarChat(t); };
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("enviar").click(); } });
+$("novaConv").onclick = () => { localStorage.setItem(KEYSINCE, new Date().toISOString()); $("chat").replaceChildren(); addMsg("assistant", "Nova conversa. Sobre o que vamos falar?"); };
+$("salvarKey").onclick = () => { try { localStorage.setItem(KEYLS, $("apikey").value.trim()); $("keyMsg").textContent = "Chave salva neste aparelho."; } catch (e) { $("keyMsg").textContent = "Não consegui salvar a chave neste navegador."; } };
+
+sb.auth.onAuthStateChange((ev, session) => {
+  if (ev === "SIGNED_OUT") mostrarLogin();
+  else if (ev === "PASSWORD_RECOVERY" && session) { entrar(session); showTab("ajustes"); $("novaSenhaBox").classList.remove("hide"); }
+  else if (session && (ev === "SIGNED_IN" || ev === "INITIAL_SESSION")) entrar(session);
+});
+(async () => {
+  const { data } = await sb.auth.getSession();
+  if (data.session) entrar(data.session); else mostrarLogin();
+  if ("serviceWorker" in navigator) { try { await navigator.serviceWorker.register("sw.js"); } catch (e) { console.error("service worker:", e); } }
+})();
