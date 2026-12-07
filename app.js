@@ -113,13 +113,13 @@ function derivar(rows) {
     const s = num(r); if (s != null && di != null) leituras.push({ t: new Date(t), d: dkey(new Date(t)), sis: s, dia: di });
   }
   leituras.sort((a, b) => a.t - b.t);
+  const mapas = detectarMAPA(leituras, noites);
 
   const spo2Norm = (v) => (v <= 1.5 ? v * 100 : v);
   const noturno = (t) => t.getHours() >= 22 || t.getHours() < 8;
   const spo2 = serieDia(by.spo2, { chave: noiteDe }, spo2Norm, noturno);
   const fcrep = serieDia(by.fc_repouso, { f: "last" });
-  const temp = serieDia(by.temperatura, { chave: noiteDe });
-  const vo2 = serieDia(by.vo2, { f: "last" });
+  const temp = [], vo2 = []; // temperatura e VO2 excluidos do app (o Huawei nao envia)
   const passos = serieDia(by.passos, { f: "sum" });
   const energia = serieDia(by.energia, { f: "sum" });
   const escadas = serieDia(by.escadas, { f: "sum" });
@@ -136,7 +136,35 @@ function derivar(rows) {
   const glicemia = (by.glicemia || []).map((r) => { let v = num(r); if (v != null && v < 35) v = v * 18; return { t: new Date(r.inicio), d: dkey(new Date(r.inicio)), v }; })
     .filter((x) => x.v != null).sort((a, b) => a.t - b.t);
 
-  return { noites, leituras, spo2, fcrep, temp, vo2, passos, energia, escadas, fcDia, fcMadr, hrv, resp, peso, gordura, glicemia, agua, tipos: Object.keys(by) };
+  return { noites, leituras, mapas, spo2, fcrep, temp, vo2, passos, energia, escadas, fcDia, fcMadr, hrv, resp, peso, gordura, glicemia, agua, tipos: Object.keys(by) };
+}
+
+/* ---------------- MAPA: sequencias automaticas de leituras do D2 ----------------
+   Sessao = leituras seguidas sem intervalo > 2,5 h, com >= 16 leituras e >= 16 h de duracao.
+   Sono x vigilia pelo sono registrado no relogio (ou 23h-7h se nao houver). Medias, como na MAPA. */
+function detectarMAPA(L, noites) {
+  const S = []; let cur = [];
+  for (const x of L) { if (cur.length && x.t - cur[cur.length - 1].t > 150 * 6e4) { S.push(cur); cur = []; } cur.push(x); }
+  if (cur.length) S.push(cur);
+  const media = (a, k) => (a.length ? a.reduce((p, x) => p + x[k], 0) / a.length : null);
+  const r = (a) => ({ n: a.length, sis: media(a, "sis"), dia: media(a, "dia") });
+  const alto = (p, ls, ld) => !!(p.n && (p.sis >= ls || p.dia >= ld));
+  return S.filter((s) => s.length >= 16 && s[s.length - 1].t - s[0].t >= 16 * 36e5).map((s) => {
+    s.forEach((x) => (x.mapa = true));
+    const ini = s[0].t, fim = s[s.length - 1].t;
+    const ns = noites.filter((n) => n.fim > ini && n.ini < fim);
+    const dorm = (t) => (ns.length ? ns.some((n) => t >= n.ini && t <= n.fim) : t.getHours() >= 23 || t.getHours() < 7);
+    const sono = s.filter((x) => dorm(x.t)), vig = s.filter((x) => !dorm(x.t));
+    const m = { ini, fim, d: dkey(ini), h: (fim - ini) / 36e5, total: r(s), vig: r(vig), sono: r(sono), fonteSono: ns.length ? "pelo sono registrado no relógio" : "pelo horário padrão 23h–7h" };
+    if (vig.length && sono.length) {
+      m.descSis = (100 * (m.vig.sis - m.sono.sis)) / m.vig.sis; m.descDia = (100 * (m.vig.dia - m.sono.dia)) / m.vig.dia;
+      m.padrao = m.descSis < 0 ? "ascensão noturna" : m.descSis < 10 ? "descenso atenuado" : m.descSis <= 20 ? "descenso normal" : "descenso acentuado";
+    }
+    m.alt = { total: alto(m.total, 130, 80), vig: alto(m.vig, 135, 85), sono: alto(m.sono, 120, 70) };
+    m.valida = vig.length >= 16 && sono.length >= 8;
+    m.max = s.reduce((a, x) => (x.sis > a.sis ? x : a), s[0]);
+    return m;
+  });
 }
 
 /* ---------------- pressao: Diretriz Brasileira de Hipertensao 2025 ---------------- */
@@ -149,9 +177,10 @@ function classePA(s, d) {
   return { n: "Normal", c: "ok" };
 }
 function resumoPA(leit, dias) {
-  const desde = addDias(hojeLocal(), -dias + 1), L = leit.filter((x) => x.d >= desde);
+  // medidas avulsas (fora da MAPA) quando houver pelo menos 3; a MAPA tem leituras dormindo e distorceria a mediana
+  const desde = addDias(hojeLocal(), -dias + 1), T = leit.filter((x) => x.d >= desde), A = T.filter((x) => !x.mapa), L = A.length >= 3 ? A : T;
   if (!L.length) return null;
-  return { n: L.length, sis: med(L.map((x) => x.sis)), dia: med(L.map((x) => x.dia)) };
+  return { n: L.length, sis: med(L.map((x) => x.sis)), dia: med(L.map((x) => x.dia)), avulsas: L === A && A.length < T.length };
 }
 
 /* ---------------- estado de saude (como o Health Status) ---------------- */
@@ -295,9 +324,10 @@ function renderPA() {
   [["Mediana 7 dias", p7], ["Mediana 30 dias", p30]].forEach(([l, p]) => {
     const c2 = el("div", "kpi"); c2.appendChild(el("div", "kpi-l", l));
     c2.appendChild(el("div", "kpi-v", p ? r0(p.sis) + "/" + r0(p.dia) : "–"));
-    c2.appendChild(el("div", "kpi-s", p ? p.n + " leituras · " + classePA(p.sis, p.dia).n : "sem leituras")); k.appendChild(c2);
+    c2.appendChild(el("div", "kpi-s", p ? p.n + (p.avulsas ? " avulsas" : " leituras") + " · " + classePA(p.sis, p.dia).n : "sem leituras")); k.appendChild(c2);
   });
   box.appendChild(k);
+  renderMAPA(box);
   const altas = L.filter((x) => x.sis >= 180 || x.dia >= 110);
   if (altas.length) box.appendChild(el("div", "alert bad", altas.length + " leitura(s) muito alta(s) no período (≥180/110). Repita em repouso, sentado, com o braço apoiado. Com dor no peito, falta de ar, fraqueza ou dormência, alteração da fala ou visão, ou dor de cabeça forte, procure atendimento imediato."));
   else if (p7 && (p7.sis >= 130 || p7.dia >= 80)) box.appendChild(el("div", "alert warn", "A mediana da semana está acima de 130/80, o limite da diretriz para medidas fora do consultório. Vale confirmar com aparelho de braço e levar ao seu médico."));
@@ -307,6 +337,22 @@ function renderPA() {
     { label: "130", data: L.map(() => 130), borderColor: "rgba(244,114,182,.35)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 },
     { label: "80", data: L.map(() => 80), borderColor: "rgba(96,165,250,.35)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 }] },
     options: { plugins: { legend: { display: true, labels: { boxWidth: 8, boxHeight: 8, usePointStyle: true, filter: (i) => i.text !== "130" && i.text !== "80" } } }, scales: { x: noX, y: softY } } });
+}
+
+function renderMAPA(box) {
+  if (!D.mapas.length) return;
+  const m = D.mapas[D.mapas.length - 1], f = (p) => (p.n ? r0(p.sis) + "/" + r0(p.dia) : "–");
+  const w = el("div"); w.style.marginTop = "16px";
+  w.appendChild(el("div", "kpi-l", "MAPA · " + curto(dkey(m.ini)) + " " + hhmm(m.ini) + " → " + curto(dkey(m.fim)) + " " + hhmm(m.fim) + " · " + Math.round(m.h) + " h · " + m.total.n + " leituras"));
+  const lin = (n, p, ref, alto, extra) => { const row = el("div", "sig"); row.append(el("div", "sig-n", n), el("div", "sig-v", f(p)), el("span", "tag " + (p.n ? (alto ? "bad" : "ok") : "none"), p.n ? (alto ? "acima" : "normal") : "sem leituras"), el("div", "sig-r", "média de " + p.n + " · normal < " + ref + (extra || ""))); w.appendChild(row); };
+  lin("24 horas", m.total, "130/80", m.alt.total);
+  lin("Acordado", m.vig, "135/85", m.alt.vig);
+  lin("Dormindo", m.sono, "120/70", m.alt.sono);
+  if (m.padrao) { const row = el("div", "sig"); const ok = m.padrao === "descenso normal";
+    row.append(el("div", "sig-n", "Descenso noturno"), el("div", "sig-v", (m.descSis >= 0 ? "" : "+") + f1(Math.abs(m.descSis)) + "%"), el("span", "tag " + (ok ? "ok" : "warn"), m.padrao), el("div", "sig-r", "queda da sistólica do dia para a noite · normal 10–20%")); w.appendChild(row); }
+  w.appendChild(el("p", "dim", "Sono x vigília " + m.fonteSono + ". " + (m.valida ? "" : "Leituras insuficientes para MAPA completa (ideal ≥ 16 acordado e ≥ 8 dormindo). ") + "Maior leitura: " + r0(m.max.sis) + "/" + r0(m.max.dia) + " às " + hhmm(m.max.t) + ". MAPA de relógio não substitui a MAPA de braço pedida pelo médico, mas ajuda muito a conversa."));
+  if (D.mapas.length > 1) D.mapas.slice(0, -1).reverse().slice(0, 4).forEach((x) => w.appendChild(el("div", "dim", "MAPA " + curto(dkey(x.ini)) + ": 24 h " + f(x.total) + " · acordado " + f(x.vig) + " · dormindo " + f(x.sono) + (x.padrao ? " · " + x.padrao : ""))));
+  box.appendChild(w);
 }
 
 function renderSono() {
@@ -341,8 +387,6 @@ function renderSinais() {
   if (D.hrv.length) kpi("Variabilidade da FC", r0(med(W(D.hrv).map((x) => x.v))), "ms", "mediana " + PER + " dias");
   if (D.resp.length) kpi("Respiração", f1(med(W(D.resp).map((x) => x.v))), "rpm", "mediana noturna");
   if (D.fcMadr.length) kpi("FC mínima à noite", r0(med(W(D.fcMadr).map((x) => x.min))), "bpm", "mediana " + PER + " dias");
-  if (D.temp.length) kpi("Temperatura", f1(med(W(D.temp).map((x) => x.v))), "°C", "mediana noturna");
-  if (D.vo2.length) kpi("VO2máx", f1(D.vo2[D.vo2.length - 1].v), "", "em " + curto(D.vo2[D.vo2.length - 1].d));
   const F = W(D.fcrep);
   if (F.length) {
     const fx = faixa(D.fcrep.filter((x) => x.d >= addDias(hojeLocal(), -45)).map((x) => x.v), 3);
@@ -475,10 +519,11 @@ function renderContexto() {
 
 /* ---------------- junta (IA) ---------------- */
 const SYSTEM = `Voce e uma JUNTA DE SAUDE que acompanha UM paciente adulto de forma proxima e continua. Os dados vem do relogio Huawei Watch D2 (mede pressao arterial no pulso com manguito, sono, FC continua, oxigenacao) via Apple Saude. Este app e SO DE SAUDE: nao avalia treino nem desempenho esportivo.
-A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, ritmo e frequencia cardiaca, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO (duracao, regularidade, fases, eficiencia, oxigenacao e respiracao noturnas, suspeita de apneia) e CLINICO DE MEDICINA PREVENTIVA E ESTILO DE VIDA (recuperacao e estresse: FC de repouso, variabilidade da FC, temperatura; movimento do dia a dia, peso e metabolismo; efeito de viagens, voos noturnos, jantares e alcool).
+A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, ritmo e frequencia cardiaca, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO (duracao, regularidade, fases, eficiencia, oxigenacao e respiracao noturnas, suspeita de apneia) e CLINICO DE MEDICINA PREVENTIVA E ESTILO DE VIDA (recuperacao e estresse: FC de repouso e FC ao longo do dia; movimento do dia a dia, peso e metabolismo; efeito de viagens, voos noturnos, jantares e alcool).
 A junta DELIBERA e escreve UM parecer unico e coeso. Cada secao e conduzida pela lente do especialista mais competente nela. Se especialistas DIVERGIREM de verdade, explicite em 1 frase e de o consenso. Nao invente divergencia.
 Jeito: portugues do Brasil, caloroso, direto, especifico e acionavel; honesto; usa so os DADOS fornecidos; da continuidade aos pareceres anteriores sem repeti-los; se faltar dado essencial, diga em 1 linha o que incluir no atalho.
-PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana, tendencia, horario das leituras (manha x noite) e leituras isoladas muito altas.
+PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana (medidas avulsas, fora da MAPA), tendencia, horario das leituras (manha x noite) e leituras isoladas muito altas.
+MAPA (o D2 faz monitorizacao de 24 h; o app detecta as sessoes): use MEDIAS. Valores anormais: 24 h >=130 e/ou >=80; vigilia >=135 e/ou >=85; sono >=120 e/ou >=70. Descenso noturno da sistolica: 10-20% normal; <10% atenuado (non-dipper); <0 ascensao noturna (maior risco cardiovascular, pede conversa com o medico); >20% acentuado. Combine com o sono da mesma noite (noite ruim, voo ou alcool atenuam o descenso) e diga se a sessao tem leituras suficientes. Hipertensao noturna isolada (sono alto com vigilia normal) merece mencao propria. MAPA de relogio de pulso nao substitui a MAPA de braco solicitada pelo medico.
 FREQUENCIA CARDIACA: FC de repouso subindo varios dias seguidos e variabilidade da FC caindo sugerem estresse, sono ruim, alcool, doenca incipiente ou viagem; FC minima noturna alta tambem. FC de repouso persistente >100 ou <40 sem explicacao -> medico.
 SINAIS DE ALERTA (sempre que aparecerem nos dados): leitura >=180 e/ou >=110 -> repetir em repouso; com dor no peito, falta de ar, fraqueza ou dormencia, alteracao da fala ou visao, ou dor de cabeca forte -> atendimento imediato. Oxigenio noturno com minimas repetidamente abaixo de 90%, ou respiracao noturna fora do habitual junto com sono fragmentado -> conversar com o medico sobre avaliacao de apneia do sono.
 SEGURANCA: a junta nao substitui consulta; nao diagnostica doencas, nao prescreve nem altera remedios.
@@ -486,7 +531,7 @@ ESTATISTICA ROBUSTA: use MEDIANAS e a faixa pessoal (mediana +- desvio robusto d
 CONTEXTO DE VIDA: o paciente viaja muito, faz voos noturnos e jantares de negocios com alcool as vezes. Dias marcados em CONTEXTO explicam a noite seguinte: cite em 1 linha, nao trate como tendencia e nao piore o veredito so por eles. Nunca moralize sobre alcool; pode dar 1 dica pratica de mitigacao quando se repetir.
 FORMATO da avaliacao semanal (no maximo ~450 palavras, frases curtas, sem tabelas, cada numero uma unica vez):
 VEREDITO DA JUNTA em 1 linha: VERDE (saude em dia), AMARELO (atencao/ajustar) ou VERMELHO (procurar o medico) + 1 frase com o porque.
-1. Pressao e coracao 2. Sono 3. Sinais noturnos e recuperacao (FC de repouso, variabilidade, oxigenacao, respiracao, temperatura - o que houver) 4. Habitos e corpo (movimento do dia a dia, peso/metabolismo se houver, efeito das viagens e jantares) 5. Plano da semana (consenso: 3 a 5 acoes concretas de saude, em lista). Acrescente 'Quando procurar o medico' (1-2 linhas) SOMENTE se houver motivo nos dados.`;
+1. Pressao e coracao 2. Sono 3. Sinais noturnos e recuperacao (FC de repouso, FC minima da noite, FC ao longo do dia, oxigenacao - o que houver) 4. Habitos e corpo (movimento do dia a dia, peso/metabolismo se houver, efeito das viagens e jantares) 5. Plano da semana (consenso: 3 a 5 acoes concretas de saude, em lista). Acrescente 'Quando procurar o medico' (1-2 linhas) SOMENTE se houver motivo nos dados.`;
 
 function digest() {
   if (!D) return "Sem dados ainda.";
@@ -502,8 +547,10 @@ function digest() {
   if (P.length) {
     const p7 = resumoPA(D.leituras, 7), p30 = resumoPA(D.leituras, 30);
     L.push(`PRESSAO ARTERIAL: mediana 7d ${p7 ? r0(p7.sis) + "/" + r0(p7.dia) + " (" + p7.n + " leituras)" : "-"}; mediana 30d ${p30 ? r0(p30.sis) + "/" + r0(p30.dia) + " (" + p30.n + ")" : "-"}.`);
-    L.push("  Leituras (30 dias, mais recentes por ultimo):");
-    P.slice(-25).forEach((x) => L.push(`  ${x.d} ${hhmm(x.t)}: ${r0(x.sis)}/${r0(x.dia)} [${classePA(x.sis, x.dia).n}]${ctxTxt(x.d) ? " ctx: " + ctxTxt(x.d) : ""}`));
+    if (p7 && p7.avulsas) L.push("  (medianas acima usam so medidas avulsas; as leituras da MAPA estao resumidas abaixo)");
+    D.mapas.filter((m) => dkey(m.fim) >= addDias(hoje, -90)).forEach((m) => L.push(`  MAPA ${dkey(m.ini)} ${hhmm(m.ini)} -> ${dkey(m.fim)} ${hhmm(m.fim)} (${Math.round(m.h)}h, ${m.total.n} leituras${m.valida ? "" : ", INCOMPLETA"}): 24h ${r0(m.total.sis)}/${r0(m.total.dia)}${m.alt.total ? " ALTA" : ""}; vigilia ${r0(m.vig.sis)}/${r0(m.vig.dia)} (${m.vig.n})${m.alt.vig ? " ALTA" : ""}; sono ${m.sono.n ? r0(m.sono.sis) + "/" + r0(m.sono.dia) : "-"} (${m.sono.n})${m.alt.sono ? " ALTA" : ""}; descenso sistolico ${m.descSis != null ? r1(m.descSis) + "% (" + m.padrao + ")" : "-"}; maior ${r0(m.max.sis)}/${r0(m.max.dia)} as ${hhmm(m.max.t)}; sono/vigilia ${m.fonteSono}${ctxTxt(dkey(m.ini)) ? "; contexto: " + ctxTxt(dkey(m.ini)) : ""}.`));
+    L.push("  Leituras avulsas (30 dias, mais recentes por ultimo):");
+    P.filter((x) => !x.mapa).slice(-25).forEach((x) => L.push(`  ${x.d} ${hhmm(x.t)}: ${r0(x.sis)}/${r0(x.dia)} [${classePA(x.sis, x.dia).n}]${ctxTxt(x.d) ? " ctx: " + ctxTxt(x.d) : ""}`));
   } else L.push("PRESSAO ARTERIAL: nenhuma leitura recebida.");
   const N = D.noites.filter((n) => n.d >= desde14);
   if (N.length) {
