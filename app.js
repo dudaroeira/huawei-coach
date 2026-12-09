@@ -139,15 +139,28 @@ function derivar(rows) {
   const by = {}; rows.forEach((r) => (by[r.tipo] = by[r.tipo] || []).push(r));
   // sono
   const N = new Map(), cochilosIv = new Map();
-  for (const r of by.sono || []) {
-    if (!r.fim) continue; const a = new Date(r.inicio), b = new Date(r.fim), h = (b - a) / 36e5;
-    if (!(h > 0 && h < 16)) continue;
-    const hr = a.getHours(), st = estagio(r.valor);
-    if (hr >= 10 && hr < 18) { // cochilo de dia: fora da noite, mas contado a parte
+  // sessoes de sono: blocos encadeados (intervalo <= 60 min). Cochilo = sessao curta (< 3h) que comeca de dia.
+  // Assim, em viagem com fuso diferente, a noite dormida "de dia" no horario de Brasilia nao vira cochilo.
+  const segsSono = (by.sono || []).filter((r) => r.fim).map((r) => ({ r, a: new Date(r.inicio), b: new Date(r.fim) }))
+    .filter((x) => { const h = (x.b - x.a) / 36e5; return h > 0 && h < 16; }).sort((x, y) => x.a - y.a);
+  const sessoes = []; let cur = null;
+  for (const x of segsSono) {
+    if (!cur || x.a.getTime() > cur.fim + 60 * 6e4) { cur = { ini: x.a, fim: x.b.getTime(), itens: [], iv: [] }; sessoes.push(cur); }
+    cur.itens.push(x); cur.fim = Math.max(cur.fim, x.b.getTime());
+    const st0 = estagio(x.r.valor); if (st0 !== "awake" && st0 !== "inbed") cur.iv.push([x.a.getTime(), x.b.getTime()]);
+  }
+  for (const se of sessoes) {
+    const hS = uniaoHoras(se.iv), hrI = se.ini.getHours();
+    se.cochilo = hS < 3 && hrI >= 10 && hrI < 18;
+    se.chave = dkey(new Date(se.fim)); // noite = dia em que acordou
+  }
+  for (const se of sessoes) for (const { r, a, b } of se.itens) {
+    const h = (b - a) / 36e5, st = estagio(r.valor);
+    if (se.cochilo) { // cochilo de dia: fora da noite, mas contado a parte
       if (st !== "awake" && st !== "inbed") { const kd = dkey(a); if (!cochilosIv.has(kd)) cochilosIv.set(kd, []); cochilosIv.get(kd).push([a.getTime(), b.getTime()]); }
       continue;
     }
-    const k = noiteDe(a);
+    const k = se.chave;
     if (!N.has(k)) N.set(k, { d: k, core: 0, deep: 0, rem: 0, awake: 0, unspec: 0, inbed: 0, iv: [], segs: [], ini: a, fim: b });
     const n = N.get(k); n[st] += h; n.segs.push({ a: a.getTime(), b: b.getTime(), st }); if (st !== "awake" && st !== "inbed") n.iv.push([a.getTime(), b.getTime()]);
     if (a < n.ini) n.ini = a; if (b > n.fim) n.fim = b;
