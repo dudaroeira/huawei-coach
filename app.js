@@ -181,7 +181,7 @@ function derivar(rows) {
   const temp = [], vo2 = []; // temperatura e VO2 excluidos do app (o Huawei nao envia)
   // totais diarios: o atalho manda o acumulado do dia a cada envio; vale o envio MAIS RECENTE (nunca a soma).
   // Assim, um total corrigido (ex.: filtro de fonte) substitui o antigo.
-  const passos = serieDia(by.passos, { f: "recente" });
+  const passos = []; // passos retirados do app a pedido do paciente
   const energia = serieDia(by.energia, { f: "recente" });
   const escadas = serieDia(by.escadas, { f: "recente" });
   const agua = serieDia(by.agua, { f: "recente" }, (v) => (v < 20 ? v * 1000 : v)); // ml (litros viram ml)
@@ -632,18 +632,16 @@ function renderSinais() {
 function semanaDe(iso) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dkey(d); }
 function renderMov() {
   const box = $("movResumo"); box.replaceChildren();
-  const P = naJanela(D.passos), E = naJanela(D.energia), S = naJanela(D.escadas), A = naJanela(D.agua);
+  const E = naJanela(D.energia), S = naJanela(D.escadas), A = naJanela(D.agua);
   const k = el("div", "kpis");
   const kpi = (l, v, s) => { const c = el("div", "kpi"); c.append(el("div", "kpi-l", l), el("div", "kpi-v", v), el("div", "kpi-s", s)); k.appendChild(c); };
-  kpi("Passos/dia", P.length ? Math.round(med(P.map((x) => x.v))).toLocaleString("pt-BR") : "–", P.length ? "mediana " + PER + " dias · " + P.filter((x) => x.v >= 7000).length + " de " + P.length + " dias ≥ 7 mil" : "sem dados");
-  kpi("Energia ativa", E.length ? Math.round(med(E.map((x) => x.v))) + " kcal" : "–", E.length ? "mediana por dia" : "sem dados");
-  if (S.length) kpi("Andares", String(Math.round(med(S.map((x) => x.v)))), "mediana por dia");
+  kpi("Energia ativa", E.length ? Math.round(med(E.map((x) => x.v))) + " kcal" : "–", E.length ? "mediana por dia · " + PER + " dias" : "sem dados");
+  kpi("Andares", S.length ? String(Math.round(med(S.map((x) => x.v)))) : "–", S.length ? "mediana por dia" : "sem dados");
   if (A.length) kpi("Água", f1(med(A.map((x) => x.v)) / 1000) + " L", "mediana nos " + A.length + " dias registrados");
   box.appendChild(k);
-  if (!P.length) { $("cMov").parentElement.classList.add("hide"); return; }
-  chart($("cMov"), { type: "bar", data: { labels: P.map((x) => curto(x.d)), datasets: [
-    { label: "Passos", data: P.map((x) => Math.round(x.v)), backgroundColor: P.map((x) => (x.v >= 7000 ? ACC : "rgba(45,212,191,.4)")), borderRadius: 4 },
-    { type: "line", label: "7 mil", data: P.map(() => 7000), borderColor: "rgba(251,191,36,.6)", borderDash: [5, 5], pointRadius: 0, borderWidth: 1 }] },
+  if (!E.length) { $("cMov").parentElement.classList.add("hide"); return; }
+  chart($("cMov"), { type: "bar", data: { labels: E.map((x) => curto(x.d)), datasets: [
+    { label: "Energia ativa (kcal)", data: E.map((x) => Math.round(x.v)), backgroundColor: "rgba(45,212,191,.6)", borderRadius: 4 }] },
     options: { plugins: { legend: { display: false } }, scales: { x: noX, y: { ...softY, beginAtZero: true } } } });
 }
 function renderCorpo() {
@@ -677,7 +675,6 @@ const ESPERADOS = [
   { k: "fc_repouso", n: "FC de repouso", tipo: "Frequência Cardíaca em Repouso" },
   { k: "fc", n: "Frequência cardíaca contínua", tipo: "Frequência Cardíaca (últimos 2 dias)" },
   { k: "spo2", n: "Oxigênio no sangue", tipo: "Saturação de Oxigênio" },
-  { k: "passos", n: "Passos", tipo: "Passos, agrupado por Dia" },
   { k: "energia", n: "Energia ativa", tipo: "Energia Ativa, agrupado por Dia" },
   { k: "escadas", n: "Andares", tipo: "Lances de Escada, agrupado por Dia" }
 ];
@@ -726,7 +723,7 @@ function renderContexto() {
 
 /* ---------------- junta (IA) ---------------- */
 const SYSTEM = `Voce e uma JUNTA DE SAUDE que acompanha UM paciente adulto de forma proxima e continua. Os dados vem do relogio Huawei Watch D2 (mede pressao arterial no pulso com manguito, sono, FC continua, oxigenacao) via Apple Saude. Este app e SO DE SAUDE: nao avalia treino nem desempenho esportivo.
-A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, ritmo e frequencia cardiaca, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO (duracao, regularidade, fases, eficiencia, oxigenacao e respiracao noturnas, suspeita de apneia) e CLINICO DE MEDICINA PREVENTIVA E ESTILO DE VIDA (recuperacao e estresse: FC de repouso e FC ao longo do dia; movimento do dia a dia, peso e metabolismo; efeito de viagens, voos noturnos, jantares e alcool).
+A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, ritmo e frequencia cardiaca, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO (duracao, regularidade, fases, eficiencia, oxigenacao e respiracao noturnas, suspeita de apneia) e CLINICO DE MEDICINA PREVENTIVA E ESTILO DE VIDA (recuperacao e estresse: FC de repouso e FC ao longo do dia; movimento do dia a dia (energia ativa e andares; passos NAO sao usados), peso e metabolismo; efeito de viagens, voos noturnos, jantares e alcool).
 A junta DELIBERA e escreve UM parecer unico e coeso. Cada secao e conduzida pela lente do especialista mais competente nela. Se especialistas DIVERGIREM de verdade, explicite em 1 frase e de o consenso. Nao invente divergencia.
 Jeito: portugues do Brasil, caloroso, direto, especifico e acionavel; honesto; usa so os DADOS fornecidos; da continuidade aos pareceres anteriores sem repeti-los; se faltar dado essencial, diga em 1 linha o que incluir no atalho.
 PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana (medidas avulsas, fora da MAPA), tendencia, horario das leituras (manha x noite) e leituras isoladas muito altas.
@@ -783,7 +780,6 @@ function digest() {
   if (D.fcMadr.length) serie("FC MINIMA DA MADRUGADA", D.fcMadr, (x) => r0(x.min), " bpm");
   if (D.hrv.length) serie("VARIABILIDADE DA FC", D.hrv, (x) => r0(x.v), " ms");
   if (D.resp.length) serie("FREQUENCIA RESPIRATORIA NOTURNA", D.resp, (x) => r1(x.v), " rpm");
-  serie("PASSOS/DIA", D.passos, (x) => Math.round(x.v), "");
   serie("ENERGIA ATIVA/DIA", D.energia, (x) => Math.round(x.v), " kcal");
   if (D.escadas.length) serie("ANDARES/DIA", D.escadas, (x) => Math.round(x.v), "");
   if (D.agua.length) serie("AGUA REGISTRADA/DIA", D.agua, (x) => Math.round(x.v), " ml");
@@ -815,14 +811,14 @@ function digest() {
     cmp("PA sistolica avulsa", AV, (x) => x.sis, r0); cmp("PA diastolica avulsa", AV, (x) => x.dia, r0);
     cmp("Sono total", D.noites, (x) => x.total, fmtH); cmp("Sono profundo", D.noites, (x) => x.deep, fmtH);
     cmp("FC de repouso", D.fcrep, (x) => x.v, r0); cmp("FC minima da madrugada", D.fcMadr, (x) => x.min, r0);
-    cmp("FC mediana do dia", D.fcDia, (x) => x.v, r0); cmp("Passos/dia", D.passos, (x) => x.v, r0);
+    cmp("FC mediana do dia", D.fcDia, (x) => x.v, r0); cmp("Energia ativa/dia", D.energia, (x) => x.v, r0);
     if (out.length) { L.push(`COMPARACAO (medianas): ultimos ${NP} dias vs ${NP} dias anteriores:`); out.forEach((x) => L.push(x)); }
     else L.push(`COMPARACAO: ainda nao ha dados dos ${NP} dias anteriores para comparar.`);
   }
   const meses = [...new Set(D.noites.map((n) => n.d.slice(0, 7)).concat(D.leituras.map((x) => x.d.slice(0, 7))))].sort().slice(-4);
   if (meses.length > 1) {
     L.push("MES A MES (medianas; o mes atual e parcial):");
-    meses.forEach((m) => { const pa = D.leituras.filter((x) => x.d.startsWith(m)); L.push(`  ${m}: sono ${fmtH(med(D.noites.filter((n) => n.d.startsWith(m)).map((n) => n.total)))}, FC rep ${r0(med(D.fcrep.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, PA ${pa.length ? r0(med(pa.map((x) => x.sis))) + "/" + r0(med(pa.map((x) => x.dia))) : "-"}, SpO2 ${r0(med(D.spo2.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, passos/dia ${r0(med(D.passos.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}`); });
+    meses.forEach((m) => { const pa = D.leituras.filter((x) => x.d.startsWith(m)); L.push(`  ${m}: sono ${fmtH(med(D.noites.filter((n) => n.d.startsWith(m)).map((n) => n.total)))}, FC rep ${r0(med(D.fcrep.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, PA ${pa.length ? r0(med(pa.map((x) => x.sis))) + "/" + r0(med(pa.map((x) => x.dia))) : "-"}, SpO2 ${r0(med(D.spo2.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"}, energia/dia ${r0(med(D.energia.filter((x) => x.d.startsWith(m)).map((x) => x.v))) ?? "-"} kcal`); });
   }
   const cx = [...CTX.keys()].filter((d) => d >= desde30).sort();
   if (cx.length) { L.push("CONTEXTO INFORMADO (dia em que ocorreu; efeito na noite seguinte):"); cx.forEach((d) => L.push(`  ${d} (${diaSem(d)}): ${ctxTxt(d)}`)); }
