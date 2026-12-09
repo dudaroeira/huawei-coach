@@ -828,31 +828,39 @@ function digest() {
 }
 
 function chaveIA() { try { return localStorage.getItem(KEYLS) || localStorage.getItem("coach_api_key") || ""; } catch (e) { return ""; } }
-async function callClaude(system, messages, maxTokens) {
+// ECONOMIA: (1) cache do prompt (instrucoes + dados): perguntas seguidas em ~5 min pagam ~10% pela parte repetida;
+// (2) chat usa um modelo mais barato (Haiku) e volta ao principal se ele nao estiver disponivel;
+// (3) historico enxuto: so os pareceres e mensagens mais recentes.
+const MODELO_CHAT = CFG.MODEL_CHAT || "claude-haiku-4-5";
+async function callClaude(blocos, messages, maxTokens, modelo) {
   const key = chaveIA();
   if (!key) throw new Error("Configure a chave da IA em Ajustes.");
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
+  const system = blocos.map((b) => (b.cache ? { type: "text", text: b.text, cache_control: { type: "ephemeral" } } : { type: "text", text: b.text }));
+  const pedir = (model) => fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json", "anthropic-dangerous-direct-browser-access": "true" },
-    body: JSON.stringify({ model: CFG.MODEL, max_tokens: maxTokens || 1200, system, messages })
+    body: JSON.stringify({ model, max_tokens: maxTokens || 1200, system, messages })
   });
+  let res = await pedir(modelo || CFG.MODEL);
+  if (!res.ok && modelo && modelo !== CFG.MODEL && (res.status === 404 || res.status === 400)) res = await pedir(CFG.MODEL);
   if (!res.ok) throw new Error("IA: " + res.status + " " + (await res.text()).slice(0, 200));
   const j = await res.json();
   return (j.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
 }
-async function getHistorico() {
-  const { data } = await sb.from("huawei_avaliacoes").select("criado_em,texto,resumo").order("criado_em", { ascending: false }).limit(6);
+async function getHistorico(n) {
+  const { data } = await sb.from("huawei_avaliacoes").select("criado_em,texto,resumo").order("criado_em", { ascending: false }).limit(n || 2);
   return (data || []).reverse();
 }
+// blocos do prompt: instrucoes fixas (cache) + dados e pareceres (cache, mudam pouco ao longo do dia)
 function contexto(hist) {
-  const h = (hist || []).map((x) => `--- ${(x.criado_em || "").slice(0, 10)} ---\n${x.texto}`).join("\n") || "Sem pareceres anteriores.";
-  return `${SYSTEM}\n\n=== DADOS ATUAIS ===\n${digest()}\n\n=== PARECERES ANTERIORES DA JUNTA ===\n${h}`;
+  const h = (hist || []).map((x) => `--- ${(x.criado_em || "").slice(0, 10)} ---\n${String(x.texto || "").slice(0, 2500)}`).join("\n") || "Sem pareceres anteriores.";
+  return [{ text: SYSTEM, cache: true }, { text: `=== DADOS ATUAIS ===\n${digest()}\n\n=== PARECERES ANTERIORES DA JUNTA ===\n${h}`, cache: true }];
 }
 async function gerarAvaliacao() {
   const m = $("avalMsg"), b = $("gerarAval");
   b.disabled = true; m.textContent = "A junta está avaliando… (cerca de 1 minuto)";
   try {
-    const hist = await getHistorico();
+    const hist = await getHistorico(2);
     const texto = await callClaude(contexto(hist), [{ role: "user", content: "A JUNTA deve fazer a AVALIACAO DOS ULTIMOS " + AVAL_DIAS + " DIAS, comparando com os " + AVAL_DIAS + " dias anteriores, em parecer unico, seguindo A RISCA o formato das instrucoes: veredito em 1 linha e as 5 secoes. So saude, sem treino. Cite so o que os dados sustentam." }], 1400);
     const { error } = await sb.from("huawei_avaliacoes").insert({ user_id: UID, texto, resumo: { gerado_em: new Date().toISOString(), dias: AVAL_DIAS } });
     if (error) throw error;
@@ -862,7 +870,7 @@ async function gerarAvaliacao() {
 }
 async function renderAvaliacao() {
   const box = $("coachBox"); box.replaceChildren();
-  const hist = await getHistorico(), ult = hist[hist.length - 1];
+  const hist = await getHistorico(1), ult = hist[hist.length - 1];
   if (!ult) { box.appendChild(el("div", "coach dim", "Ainda não há avaliação. Toque em \"Gerar avaliação\". A junta usa os dados que já chegaram; quanto mais dias, melhor a leitura.")); return; }
   box.appendChild(el("p", "dim", "Gerada em " + rotDia(dkey(new Date(ult.criado_em))) + " " + hhmm(new Date(ult.criado_em)) + (ult.resumo && ult.resumo.dias ? " · período de " + ult.resumo.dias + " dias" : "")));
   box.appendChild(el("div", "coach", ult.texto));
@@ -882,11 +890,11 @@ async function carregarConversa() {
 async function enviarChat(texto) {
   addMsg("user", texto); const pend = addMsg("assistant", "…");
   try {
-    let q = sb.from("huawei_conversas").select("role,content").order("criado_em", { ascending: false }).limit(20);
+    let q = sb.from("huawei_conversas").select("role,content").order("criado_em", { ascending: false }).limit(8);
     const s = localStorage.getItem(KEYSINCE); if (s) q = q.gte("criado_em", s);
     const { data } = await q;
     const msgs = [...(data || []).reverse().map((c) => ({ role: c.role, content: c.content })), { role: "user", content: texto }];
-    const resp = await callClaude(contexto(await getHistorico()) + "\n\nNo CHAT responda de forma curta e direta (ate ~150 palavras), sem o formato da avaliacao semanal.", msgs, 900);
+    const resp = await callClaude([...contexto(await getHistorico(1)), { text: "No CHAT responda de forma curta e direta (ate ~150 palavras), sem o formato da avaliacao." }], msgs, 500, MODELO_CHAT);
     pend.textContent = resp;
     await sb.from("huawei_conversas").insert([{ user_id: UID, role: "user", content: texto }, { user_id: UID, role: "assistant", content: resp }]);
   } catch (e) { pend.textContent = "Erro: " + e.message; }
