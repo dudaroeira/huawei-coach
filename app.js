@@ -829,9 +829,9 @@ function digest() {
 
 function chaveIA() { try { return localStorage.getItem(KEYLS) || localStorage.getItem("coach_api_key") || ""; } catch (e) { return ""; } }
 // ECONOMIA: (1) cache do prompt (instrucoes + dados): perguntas seguidas em ~5 min pagam ~10% pela parte repetida;
-// (2) chat usa um modelo mais barato (Haiku) e volta ao principal se ele nao estiver disponivel;
+// (2) chat e avaliacao usam o MESMO modelo principal (sem perder qualidade);
 // (3) historico enxuto: so os pareceres e mensagens mais recentes.
-const MODELO_CHAT = CFG.MODEL_CHAT || "claude-haiku-4-5";
+const MODELO_CHAT = CFG.MODEL_CHAT || CFG.MODEL;
 async function callClaude(blocos, messages, maxTokens, modelo) {
   const key = chaveIA();
   if (!key) throw new Error("Configure a chave da IA em Ajustes.");
