@@ -80,7 +80,7 @@ function serieDia(arr, modo, norm, filtro) {
   }
   return [...m].map(([d, vs]) => ({
     d, n: vs.length, min: Math.min(...vs), max: Math.max(...vs),
-    v: modo && modo.f === "sum" ? vs.reduce((a, b) => a + b, 0) : modo && modo.f === "last" ? vs[vs.length - 1] : med(vs)
+    v: modo && modo.f === "sum" ? vs.reduce((a, b) => a + b, 0) : modo && modo.f === "max" ? Math.max(...vs) : modo && modo.f === "last" ? vs[vs.length - 1] : med(vs)
   })).sort((a, b) => (a.d < b.d ? -1 : 1));
 }
 /* ---------------- sono em detalhe (a partir das fases gravadas pelo D2) ---------------- */
@@ -178,10 +178,11 @@ function derivar(rows) {
   const spo2 = serieDia(by.spo2, { chave: noiteDe }, spo2Norm, noturno);
   const fcrep = serieDia(by.fc_repouso, { f: "last" });
   const temp = [], vo2 = []; // temperatura e VO2 excluidos do app (o Huawei nao envia)
-  const passos = serieDia(by.passos, { f: "sum" });
-  const energia = serieDia(by.energia, { f: "sum" });
-  const escadas = serieDia(by.escadas, { f: "sum" });
-  const agua = serieDia(by.agua, { f: "sum" }, (v) => (v < 20 ? v * 1000 : v)); // ml (litros viram ml)
+  // totais diarios: o atalho manda o acumulado do dia a cada envio; vale o maior (o mais recente), nunca a soma
+  const passos = serieDia(by.passos, { f: "max" });
+  const energia = serieDia(by.energia, { f: "max" });
+  const escadas = serieDia(by.escadas, { f: "max" });
+  const agua = serieDia(by.agua, { f: "max" }, (v) => (v < 20 ? v * 1000 : v)); // ml (litros viram ml)
   // FC continua: perfil do dia (mediana/min/max) e FC da madrugada (0h-6h, conta para a noite)
   const fcDia = serieDia(by.fc);
   const fcMadr = serieDia(by.fc, { chave: noiteDe }, null, (t) => t.getHours() < 6);
