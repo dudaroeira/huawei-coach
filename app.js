@@ -196,7 +196,7 @@ function derivar(rows) {
   // Assim, um total corrigido (ex.: filtro de fonte) substitui o antigo.
   const passos = []; // passos retirados do app a pedido do paciente
   const energia = serieDia(by.energia, { f: "recente" });
-  const escadas = serieDia(by.escadas, { f: "recente" });
+  const escadas = []; // andares excluidos do app (contagem do iPhone/Huawei nao confere)
   const agua = serieDia(by.agua, { f: "recente" }, (v) => (v < 20 ? v * 1000 : v)); // ml (litros viram ml)
   // FC continua: perfil do dia (mediana/min/max) e FC da madrugada (0h-6h, conta para a noite)
   const fcDia = serieDia(by.fc);
@@ -645,11 +645,10 @@ function renderSinais() {
 function semanaDe(iso) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dkey(d); }
 function renderMov() {
   const box = $("movResumo"); box.replaceChildren();
-  const E = naJanela(D.energia), S = naJanela(D.escadas), A = naJanela(D.agua);
+  const E = naJanela(D.energia), A = naJanela(D.agua);
   const k = el("div", "kpis");
   const kpi = (l, v, s) => { const c = el("div", "kpi"); c.append(el("div", "kpi-l", l), el("div", "kpi-v", v), el("div", "kpi-s", s)); k.appendChild(c); };
   kpi("Energia ativa", E.length ? Math.round(med(E.map((x) => x.v))) + " kcal" : "–", E.length ? "mediana por dia · " + PER + " dias" : "sem dados");
-  kpi("Andares", S.length ? String(Math.round(med(S.map((x) => x.v)))) : "–", S.length ? "mediana por dia" : "sem dados");
   if (A.length) kpi("Água", f1(med(A.map((x) => x.v)) / 1000) + " L", "mediana nos " + A.length + " dias registrados");
   box.appendChild(k);
   if (!E.length) { $("cMov").parentElement.classList.add("hide"); return; }
@@ -688,8 +687,7 @@ const ESPERADOS = [
   { k: "fc_repouso", n: "FC de repouso", tipo: "Frequência Cardíaca em Repouso" },
   { k: "fc", n: "Frequência cardíaca contínua", tipo: "Frequência Cardíaca (últimos 2 dias)" },
   { k: "spo2", n: "Oxigênio no sangue", tipo: "Saturação de Oxigênio" },
-  { k: "energia", n: "Energia ativa", tipo: "Energia Ativa, agrupado por Dia" },
-  { k: "escadas", n: "Andares", tipo: "Lances de Escada, agrupado por Dia" }
+  { k: "energia", n: "Energia ativa", tipo: "Energia Ativa, agrupado por Dia" }
 ];
 function renderFaltando() {
   const box = $("faltando"); box.replaceChildren();
@@ -736,7 +734,7 @@ function renderContexto() {
 
 /* ---------------- junta (IA) ---------------- */
 const SYSTEM = `Voce e uma JUNTA DE SAUDE que acompanha UM paciente adulto de forma proxima e continua. Os dados vem do relogio Huawei Watch D2 (mede pressao arterial no pulso com manguito, sono, FC continua, oxigenacao) via Apple Saude. Este app e SO DE SAUDE: nao avalia treino nem desempenho esportivo.
-A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, ritmo e frequencia cardiaca, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO (duracao, regularidade, fases, eficiencia, oxigenacao e respiracao noturnas, suspeita de apneia) e CLINICO DE MEDICINA PREVENTIVA E ESTILO DE VIDA (recuperacao e estresse: FC de repouso e FC ao longo do dia; movimento do dia a dia (energia ativa e andares; passos NAO sao usados), peso e metabolismo; efeito de viagens, voos noturnos, jantares e alcool).
+A junta e composta por: MEDICO CLINICO com foco em CARDIOLOGIA (lidera: pressao arterial, ritmo e frequencia cardiaca, risco cardiovascular, sinais de alerta), ESPECIALISTA EM MEDICINA DO SONO (duracao, regularidade, fases, eficiencia, oxigenacao e respiracao noturnas, suspeita de apneia) e CLINICO DE MEDICINA PREVENTIVA E ESTILO DE VIDA (recuperacao e estresse: FC de repouso e FC ao longo do dia; movimento do dia a dia (energia ativa; passos e andares NAO sao usados), peso e metabolismo; efeito de viagens, voos noturnos, jantares e alcool).
 A junta DELIBERA e escreve UM parecer unico e coeso. Cada secao e conduzida pela lente do especialista mais competente nela. Se especialistas DIVERGIREM de verdade, explicite em 1 frase e de o consenso. Nao invente divergencia.
 Jeito: portugues do Brasil, caloroso, direto, especifico e acionavel; honesto; usa so os DADOS fornecidos; da continuidade aos pareceres anteriores sem repeti-los; se faltar dado essencial, diga em 1 linha o que incluir no atalho.
 PRESSAO ARTERIAL (Diretriz Brasileira de Hipertensao 2025, consultorio): normal <120 e <80; pre-hipertensao 120-139 e/ou 80-89; HA estagio 1 140-159 e/ou 90-99; estagio 2 160-179 e/ou 100-109; estagio 3 >=180 e/ou >=110. Para medidas fora do consultorio (como as do relogio), a media que sugere hipertensao e >=130 e/ou >=80. Medida de pulso de relogio NAO fecha diagnostico: oriente confirmar com aparelho automatico de braco validado e com o medico. Avalie mediana da semana (medidas avulsas, fora da MAPA), tendencia, horario das leituras (manha x noite) e leituras isoladas muito altas.
@@ -794,7 +792,6 @@ function digest() {
   if (D.hrv.length) serie("VARIABILIDADE DA FC", D.hrv, (x) => r0(x.v), " ms");
   if (D.resp.length) serie("FREQUENCIA RESPIRATORIA NOTURNA", D.resp, (x) => r1(x.v), " rpm");
   serie("ENERGIA ATIVA/DIA", D.energia, (x) => Math.round(x.v), " kcal");
-  if (D.escadas.length) serie("ANDARES/DIA", D.escadas, (x) => Math.round(x.v), "");
   if (D.agua.length) serie("AGUA REGISTRADA/DIA", D.agua, (x) => Math.round(x.v), " ml");
   if (D.peso.length) { const u = D.peso[D.peso.length - 1], a90 = D.peso.find((x) => x.d >= addDias(hoje, -90)); L.push(`PESO: ultimo ${r1(u.v)} kg em ${u.d}` + (a90 && a90 !== u ? `; ${a90.d}: ${r1(a90.v)} kg` : "") + (D.gordura.length ? `; gordura ${r1(D.gordura[D.gordura.length - 1].v)}%` : "")); }
   const G = D.glicemia.filter((x) => x.d >= desde30);
