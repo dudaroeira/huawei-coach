@@ -71,16 +71,17 @@ function uniaoHoras(iv) { // soma de intervalos sem contar sobreposicao duas vez
   if (cs != null) tot += ce - cs; return tot / 36e5;
 }
 function serieDia(arr, modo, norm, filtro) {
-  const m = new Map();
+  const m = new Map(), ult = new Map();
   for (const r of arr || []) {
     let v = num(r); if (v == null) continue; if (norm) v = norm(v);
     const t = new Date(r.inicio); if (filtro && !filtro(t)) continue;
     const k = modo && modo.chave ? modo.chave(t) : dkey(t);
     if (!m.has(k)) m.set(k, []); m.get(k).push(v);
+    if (modo && modo.f === "recente") { const rc = r.recebido_em || ""; const at = ult.get(k); if (!at || rc >= at.rc) ult.set(k, { rc, v }); }
   }
   return [...m].map(([d, vs]) => ({
     d, n: vs.length, min: Math.min(...vs), max: Math.max(...vs),
-    v: modo && modo.f === "sum" ? vs.reduce((a, b) => a + b, 0) : modo && modo.f === "max" ? Math.max(...vs) : modo && modo.f === "last" ? vs[vs.length - 1] : med(vs)
+    v: modo && modo.f === "sum" ? vs.reduce((a, b) => a + b, 0) : modo && modo.f === "max" ? Math.max(...vs) : modo && modo.f === "recente" ? ult.get(d).v : modo && modo.f === "last" ? vs[vs.length - 1] : med(vs)
   })).sort((a, b) => (a.d < b.d ? -1 : 1));
 }
 /* ---------------- sono em detalhe (a partir das fases gravadas pelo D2) ---------------- */
@@ -178,11 +179,12 @@ function derivar(rows) {
   const spo2 = serieDia(by.spo2, { chave: noiteDe }, spo2Norm, noturno);
   const fcrep = serieDia(by.fc_repouso, { f: "last" });
   const temp = [], vo2 = []; // temperatura e VO2 excluidos do app (o Huawei nao envia)
-  // totais diarios: o atalho manda o acumulado do dia a cada envio; vale o maior (o mais recente), nunca a soma
-  const passos = serieDia(by.passos, { f: "max" });
-  const energia = serieDia(by.energia, { f: "max" });
-  const escadas = serieDia(by.escadas, { f: "max" });
-  const agua = serieDia(by.agua, { f: "max" }, (v) => (v < 20 ? v * 1000 : v)); // ml (litros viram ml)
+  // totais diarios: o atalho manda o acumulado do dia a cada envio; vale o envio MAIS RECENTE (nunca a soma).
+  // Assim, um total corrigido (ex.: filtro de fonte) substitui o antigo.
+  const passos = serieDia(by.passos, { f: "recente" });
+  const energia = serieDia(by.energia, { f: "recente" });
+  const escadas = serieDia(by.escadas, { f: "recente" });
+  const agua = serieDia(by.agua, { f: "recente" }, (v) => (v < 20 ? v * 1000 : v)); // ml (litros viram ml)
   // FC continua: perfil do dia (mediana/min/max) e FC da madrugada (0h-6h, conta para a noite)
   const fcDia = serieDia(by.fc);
   const fcMadr = serieDia(by.fc, { chave: noiteDe }, null, (t) => t.getHours() < 6);
@@ -343,7 +345,7 @@ async function carregarAmostras() {
   const desde = new Date(Date.now() - 200 * 864e5).toISOString();
   let out = [], from = 0;
   for (;;) {
-    const { data, error } = await sb.from("huawei_amostras").select("tipo,inicio,fim,valor,valor_num")
+    const { data, error } = await sb.from("huawei_amostras").select("tipo,inicio,fim,valor,valor_num,recebido_em")
       .gte("inicio", desde).order("inicio", { ascending: true }).range(from, from + 999);
     if (error) throw error;
     out = out.concat(data || []);
